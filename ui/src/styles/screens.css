@@ -1235,3 +1235,111 @@
   padding: var(--sp-3);
   background: var(--c-bg);
 }
+
+/* ---- Agents: adding a Claude app */
+.add-kind {
+  align-self: flex-start;
+}
+
+.mcp-url {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-3) var(--sp-5);
+}
+
+.mcp-url-value {
+  flex: 1 1 220px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.app-steps {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+  margin: 0;
+  padding-left: var(--sp-8);
+}
+
+/* ---- Connecting an app: the approval page (/oauth/authorize), outside the shell */
+.connect-page {
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  min-height: 100vh;
+  padding: var(--sp-10) var(--sp-7);
+  background: var(--c-bg);
+}
+
+.connect-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-6);
+  width: 100%;
+  max-width: 560px;
+  padding: var(--sp-10);
+  border: 1px solid var(--c-line);
+  border-radius: var(--r-modal);
+  background: var(--c-surface);
+  color: var(--c-ink);
+}
+
+.connect-brand {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  font-family: var(--font-display);
+  font-weight: 600;
+  font-size: var(--fs-h-aside);
+}
+
+.connect-title {
+  font-size: var(--fs-h-page);
+  overflow-wrap: anywhere;
+}
+
+.connect-client {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+  padding: var(--sp-5) var(--sp-6);
+  border: 1px solid var(--c-line);
+  border-radius: var(--r-control);
+  background: var(--c-surface-2);
+  overflow-wrap: anywhere;
+}
+
+.connect-warning {
+  padding-left: var(--sp-4);
+  border-left: 3px solid var(--c-warn);
+}
+
+.connect-actions {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: var(--sp-5);
+}
+
+@media (max-width: 640px) {
+  .connect-page {
+    padding: 0;
+  }
+
+  .connect-card {
+    min-height: 100vh;
+    padding: calc(var(--sp-8) + var(--safe-t)) var(--sp-7) calc(var(--sp-8) + var(--safe-b));
+    border: 0;
+    border-radius: 0;
+  }
+
+  .connect-actions {
+    flex-direction: column-reverse;
+    align-items: stretch;
+  }
+}
+
+.agent-client {
+  font-weight: 400;
+}

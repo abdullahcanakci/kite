@@ -78,6 +78,15 @@ export const PUBLIC_FILES: ReadonlySet<string> = new Set([
   "/icons/icon-maskable-512.png",
 ]);
 
+/**
+ * The OAuth approval page (docs/mcp-oauth.md). A Claude app may open it in a popup and expect its own
+ * callback page, at the end of the redirect, to reach the window that opened it. COOP same-origin on
+ * this page would cut that link for good, so here, and only here, the opener is kept. Framing is
+ * still refused (frame-ancestors 'none', X-Frame-Options), and the page holds no secret an opener
+ * could read: it is cross-origin to the app.
+ */
+export const OAUTH_APPROVAL_PATH = "/oauth/authorize";
+
 /** Vite puts content-hashed files under /assets/; anything there can be cached for good. */
 const IMMUTABLE = "public, max-age=31536000, immutable";
 
@@ -127,5 +136,7 @@ export async function servePanel(request: Request, env: Env): Promise<Response> 
   }
   // A missing /assets/ file falls back to index.html (single-page-application); never cache that for good.
   const hashed = pathname.startsWith("/assets/") && response.ok && !(response.headers.get("Content-Type") ?? "").startsWith("text/html");
-  return withHeaders(response, hashed ? IMMUTABLE : "no-cache");
+  const served = withHeaders(response, hashed ? IMMUTABLE : "no-cache");
+  if (pathname === OAUTH_APPROVAL_PATH) served.headers.set("Cross-Origin-Opener-Policy", "unsafe-none");
+  return served;
 }

@@ -12,6 +12,7 @@ import {
   rotateAgentKey,
   updateAgent,
 } from "../services/agents";
+import { approveConnect, beginConnect, denyConnect, type ServiceResult } from "../services/connect";
 import { clearBounced, listBounced } from "../services/delivery";
 import { checkProjectDns } from "../services/dns";
 import {
@@ -307,6 +308,19 @@ api.delete("/agents/:id", async (c) => {
 });
 api.post("/agents/:id/revoke", async (c) => c.json({ agent: await revokeAgent(c.env, c.get("actor"), c.req.param("id")) }));
 api.post("/agents/:id/rotate", async (c) => c.json(await rotateAgentKey(c.env, c.get("actor"), c.req.param("id"))));
+
+// ---- Connecting an app (the OAuth approval page, docs/mcp-oauth.md)
+
+/** A JSON answer with the consent binding cookie the service set or cleared. */
+function withCookies<T>(c: Ctx, result: ServiceResult<T>): Response {
+  const response = c.json(result.body as object);
+  for (const cookie of result.cookies) response.headers.append("Set-Cookie", cookie);
+  return response;
+}
+
+api.post("/oauth/authorize", async (c) => withCookies(c, await beginConnect(c.env, c.get("actor"), c.req.raw, (await body(c)).query)));
+api.post("/oauth/approve", async (c) => withCookies(c, await approveConnect(c.env, c.get("actor"), c.req.raw, await body(c))));
+api.post("/oauth/deny", async (c) => withCookies(c, await denyConnect(c.env, c.get("actor"), c.req.raw, await body(c))));
 
 // ---- Bounces
 

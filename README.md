@@ -49,6 +49,7 @@ it needs the team domain and the application's AUD tag.
    application. A pattern has no implicit wildcard, so this opens exactly `/mcp`. Older dashboards
    have no overrides. There, add a second self-hosted application for `mail.example.com/mcp` with a
    **Bypass** policy that includes **Everyone**.
+   To connect Claude apps by URL, add the OAuth paths as well; see "Connect a Claude app" below.
 4. Copy the **Application Audience (AUD) Tag** from the application's **Additional settings** (64
    hex characters). Copy your **team domain** too, `<your-team>.cloudflareaccess.com`, from Zero
    Trust settings. Write the team domain without `https://`.
@@ -199,10 +200,51 @@ message on, which Cloudflare allows only to a verified destination address in yo
 
 ### 9. Connect an agent
 
-On the Agents screen, create an agent. Pick its projects, permissions and sender addresses, then
-copy the key, which is shown only once. Agents call `https://mail.example.com/mcp` with
-`Authorization: Bearer <key>`. Keep the key in an environment variable. Setup for Claude Code and
-the tool list are in `docs/reference.md`, "Connect an agent".
+A Claude app (claude.ai, Claude Desktop, Claude Code) connects by URL with no key: see "Connect a
+Claude app" below. For anything else, create a headless agent on the Agents screen. Pick its
+projects, permissions and sender addresses, then copy the key, which is shown only once. Agents call
+`https://mail.example.com/mcp` with `Authorization: Bearer <key>`. Keep the key in an environment
+variable. Setup for Claude Code with a key, and the tool list, are in `docs/reference.md`, "Connect
+an agent".
+
+### Connect a Claude app
+
+Kite is its own OAuth authorization server. The app finds it from Kite's MCP address, sends your
+browser to Kite's approval page (behind Access), and you pick the projects, permissions and sender
+addresses there. The app then shows on the Agents screen as "Approved in browser", where you can
+edit it or disconnect it. Existing `kite_` keys work as before.
+
+**Once, in Access.** Claude's servers call these without a browser, so add each as a public path
+override in the Access application (Destinations › Public path overrides › Manage public paths),
+exactly as written, next to `/mcp`:
+
+```
+/mcp
+/oauth/token
+/oauth/register
+/.well-known/oauth-authorization-server
+/.well-known/oauth-protected-resource
+/.well-known/oauth-protected-resource/mcp
+```
+
+Do not add `/oauth/authorize`: that is where you approve, and it must stay behind Access. The
+Worker enforces the same split itself. The deploy creates a KV namespace,
+`<worker>-oauth-kv`, for clients, grants and tokens. There is no new secret.
+
+**claude.ai and Claude Desktop:** in Claude's connector settings, choose **Add custom connector**,
+paste `https://mail.example.com/mcp`, and leave the OAuth client choice at its default. Connect,
+then approve in the browser window that opens.
+
+**Claude Code:**
+
+```sh
+claude mcp add --transport http kite https://mail.example.com/mcp
+```
+
+Then run `/mcp` in Claude Code, choose `kite`, and approve in the browser.
+
+Each approval can be changed later on the Agents screen, and takes effect on the app's next
+request. Disconnect stops it at once.
 
 ### 10. Update
 
@@ -315,18 +357,21 @@ npm run ui:build
 | `test/` | Backend tests |
 | `docs/reference.md` | Architecture, HTTP API, DNS check, setup automation, panel serving, MCP |
 | `docs/cloudflare-notes.md` | Cloudflare behaviour Kite relies on, with sources and what is unverified |
-| `docs/mcp-notes.md`, `docs/mcp-oauth.md` | MCP transport notes; the planned OAuth flow |
+| `docs/mcp-notes.md`, `docs/mcp-oauth.md` | MCP transport and authorization notes; how OAuth for Claude apps works |
 
 ## Security notes
 
-- **Behind Access:** the panel, every static file except the four app icons in `/icons/`, and
-  `/api/*`. The Worker also verifies the Access
+- **Behind Access:** the panel, every static file except the four app icons in `/icons/`,
+  `/api/*`, and the OAuth approval page `/oauth/authorize`. The Worker also verifies the Access
   token itself (`src/auth/access.ts`). A request that gets past Access without a valid token still
   gets a 401.
 - **Not behind Access:** the four app icon PNGs (exact paths, see "The installed app and push
-  notifications"), and `/mcp`, which needs a Kite agent key. Keys are stored only as SHA-256
-  hashes, scoped per project and sender address, and can be revoked. Inbound mail reaches the
-  Worker through Email Routing, not HTTP.
+  notifications"), `/mcp`, which needs a Kite agent key or an OAuth access token Kite issued, and
+  the OAuth metadata, token and registration endpoints (see "Connect a Claude app"). Keys are
+  stored only as SHA-256 hashes; OAuth tokens and codes only as hashes in KV. Both are scoped per
+  project and sender address, through the agent they belong to, and can be revoked. Client
+  registration is size- and rate-limited and capped. Inbound mail reaches the Worker through Email
+  Routing, not HTTP.
 - **workers.dev and preview URLs are off.** Access guards only your host, so the generated config
   turns both off.
 - **Message HTML is hostile.** It is rendered only in a sandboxed iframe without scripts or same
@@ -343,7 +388,8 @@ npm run ui:build
 ## Known gaps
 
 - Never run on a real Cloudflare account. Email Sending is in beta.
-- OAuth approval for Claude apps is designed (`docs/mcp-oauth.md`) but not built. Agents use keys.
+- Connecting Claude apps by OAuth has not been tried with the real Claude clients yet; see
+  `docs/mcp-notes.md`, "Authorization: not verified".
 - Not built yet: unread and replied state, sending and downloading attachments, Cc and Bcc,
   forwarding.
 

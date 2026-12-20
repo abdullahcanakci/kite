@@ -283,6 +283,23 @@ without an account), **INFERRED** (our reading).
   `isFullySpecified`). So the generated config drops the template's placeholder id, and a re-run
   finds the same database by name even if the id was never written back.
 - **R2 with `bucket_name`**: uses the bucket if it exists, else creates it. SOURCE.
+- **KV without `id`** (the `OAUTH_KV` binding, added 2026-12-20 for connected Claude apps):
+  - There is no lookup by name: `KVHandler` has no `name`, and only `isFullySpecified() =
+    !!binding.id`. SOURCE.
+  - Instead, it **inherits** the namespace from the deployed Worker's current binding of the same
+    name (`canInherit`, from the Worker's settings).
+  - When there is nothing to inherit (the first deploy that has the binding, even on a Worker
+    that already exists), it creates a namespace named `<worker>-<binding, lower case, - for _>`:
+    `kite-oauth-kv`. `--experimental-auto-create` defaults to `true`, so there is no prompt. SOURCE
+    (`runProvisioningFlow`, `autoProvisionedResourceName`).
+  - Re-deploys keep using the same namespace without an id. The generator keeps a written-back id
+    (32 hex characters) anyway.
+  - If a namespace of that name already exists, wrangler stops with its "already exists" recovery
+    message, and the owner sets that namespace's id on the binding in `wrangler.local.jsonc` (the generator keeps it). This happens when an
+    earlier deploy created it but the upload failed. SOURCE (`explainResourceNameError`).
+    INFERRED: rare.
+  - SEEN LOCALLY: `wrangler deploy --dry-run` and the Vitest pool both accept the id-less binding,
+    and local runs get a local namespace.
 - **Write-back** happens only when wrangler is interactive and not in CI, and only in a run that
   provisioned something. SOURCE (`provisionBindings`). The script keeps a written-back D1 id when it
   regenerates the file, but does not depend on it.
@@ -302,6 +319,16 @@ against the old schema (or, on the first deploy, none); on a first deploy nothin
 traffic to it yet, and on an update the migrations are applied right after. If the migrate step
 fails, re-run it alone (`npx wrangler d1 migrations apply DB --remote --config
 wrangler.local.jsonc`) or the whole `npm run deploy`. INFERRED trade-off, our choice.
+
+### Compatibility flag `global_fetch_strictly_public` (added 2026-12-20)
+
+- Set in `wrangler.jsonc`. The OAuth library requires it before it fetches a Client ID Metadata
+  Document, and does not advertise CIMD without it. DOCUMENTED (library README) and SOURCE
+  (`Cloudflare.compatibilityFlags.global_fetch_strictly_public`).
+- It makes `fetch()` go to the public internet even for hosts on the Worker's own zone, so a
+  client-supplied URL cannot reach an origin behind it.
+- Kite's own outbound fetches all go to public hosts: the Cloudflare API, DNS-over-HTTPS and the
+  push services. INFERRED: unaffected. The full test suite passes with the flag on.
 
 ### Authentication
 

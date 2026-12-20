@@ -1,5 +1,8 @@
 import type {
   AddressResponse,
+  ApproveConnectRequest,
+  BeginConnectResponse,
+  ConnectDecisionResponse,
   AgentKeyResponse,
   AgentListResponse,
   AgentResponse,
@@ -195,6 +198,11 @@ export const api = {
   revokeAgent: (id: string) => request<AgentResponse>("POST", `/agents/${enc(id)}/revoke`),
   /** A new key; the old one stops working. Shown once, like at creation. */
   rotateAgentKey: (id: string) => request<AgentKeyResponse>("POST", `/agents/${enc(id)}/rotate`),
+
+  /** The approval page: the authorization request's details, and a one-time handle bound to this browser. */
+  beginConnect: (query: string) => request<BeginConnectResponse>("POST", "/oauth/authorize", { body: { query } }),
+  approveConnect: (body: ApproveConnectRequest) => request<ConnectDecisionResponse>("POST", "/oauth/approve", { body }),
+  denyConnect: (handle: string) => request<ConnectDecisionResponse>("POST", "/oauth/deny", { body: { handle } }),
 
   pushStatus: () => request<PushStatusResponse>("GET", "/push"),
   subscribePush: (body: SubscribePushRequest) => request<PushSubscriptionResponse>("POST", "/push/subscriptions", { body }),

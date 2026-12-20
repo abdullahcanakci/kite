@@ -55,15 +55,41 @@ export async function loadGrants(env: Env, agentId: string): Promise<Map<string,
   return grants;
 }
 
-/** The agent a key belongs to, or null for a malformed, unknown or revoked key. */
+/**
+ * The agent a key belongs to, or null for a malformed, unknown or revoked key. A connected app's
+ * row holds `oauth:<id>` as its key_hash, which no SHA-256 hex digest equals, so it never matches.
+ * (Rows of kind 'oauth' made by createAgent before OAuth existed have a real key, which keeps working.)
+ */
 export async function actorFromKey(env: Env, key: string): Promise<Actor | null> {
   if (typeof key !== "string" || !looksLikeKey(key)) return null;
-  const agent = await first<{ id: string; name: string; last_used_at: string | null; revoked_at: string | null }>(
+  const agent = await first<AgentRecord>(env.DB, "SELECT id, name, last_used_at, revoked_at FROM agents WHERE key_hash = ?", await hashKey(key));
+  return agent ? actorFromRecord(env, agent) : null;
+}
+
+/**
+ * The oauth agent an OAuth access token was issued for, read fresh on every request so that an
+ * edit or a revocation on the Agents screen applies to the next call, whatever the token's
+ * lifetime. Null unless the row exists, is of kind 'oauth', is not revoked, and belongs to the
+ * client the token was issued to.
+ */
+export async function actorFromOAuthAgent(env: Env, agentId: string, clientId: string): Promise<Actor | null> {
+  const agent = await first<AgentRecord>(
     env.DB,
-    "SELECT id, name, last_used_at, revoked_at FROM agents WHERE key_hash = ?",
-    await hashKey(key),
+    "SELECT id, name, last_used_at, revoked_at FROM agents WHERE id = ? AND kind = 'oauth' AND oauth_client_id = ?",
+    agentId, clientId,
   );
-  if (!agent || agent.revoked_at) return null;
+  return agent ? actorFromRecord(env, agent) : null;
+}
+
+interface AgentRecord {
+  id: string;
+  name: string;
+  last_used_at: string | null;
+  revoked_at: string | null;
+}
+
+async function actorFromRecord(env: Env, agent: AgentRecord): Promise<Actor | null> {
+  if (agent.revoked_at) return null;
   const time = Date.now();
   const staleBefore = new Date(time - LAST_USED_EVERY_MS).toISOString();
   if (!agent.last_used_at || agent.last_used_at < staleBefore) {

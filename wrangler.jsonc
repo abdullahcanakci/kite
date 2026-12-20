@@ -3,6 +3,10 @@
   "name": "kite",
   "main": "src/index.ts",
   "compatibility_date": "2026-12-15",
+  // Outbound fetch() always goes to the public internet. Required by the OAuth library before it
+  // fetches a Client ID Metadata Document (the URL a Claude app gives as its client_id), so such a
+  // URL cannot reach an origin behind this zone. Kite's own fetches all go to public hosts.
+  "compatibility_flags": ["global_fetch_strictly_public"],
 
   // This file is the template for local development, the tests and deploys. It holds nothing
   // account-specific. `npm run deploy:config` writes wrangler.local.jsonc (gitignored) from it and
@@ -52,6 +56,15 @@
     {
       "binding": "MAIL",
       "bucket_name": "kite-mail"
+    }
+  ],
+  // OAuth clients, grants and tokens for connected Claude apps (docs/mcp-oauth.md). No id here:
+  // local runs and tests get a local namespace; the first deploy creates "<worker>-oauth-kv" and
+  // later deploys reuse the one the Worker is bound to (docs/cloudflare-notes.md, "Automatic
+  // provisioning"). Without the binding, connecting apps reports itself unavailable.
+  "kv_namespaces": [
+    {
+      "binding": "OAUTH_KV"
     }
   ],
   "send_email": [

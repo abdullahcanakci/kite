@@ -5,6 +5,7 @@ import { ApiRequestError } from "./api/client";
 import { keys, shouldRetry } from "./api/hooks";
 import { ToastProvider } from "./components/Toast";
 import { AgentsScreen } from "./screens/agents/AgentsScreen";
+import { ConnectScreen } from "./screens/agents/ConnectScreen";
 import { ComposeScreen } from "./screens/compose/ComposeScreen";
 import { ReplyScreen } from "./screens/compose/Reply";
 import { DraftEditScreen } from "./screens/drafts/DraftEditScreen";
@@ -70,6 +71,26 @@ export function AppRoutes() {
   );
 }
 
+/**
+ * The approval page for connecting an app (/oauth/authorize, where the app sends the browser)
+ * stands alone, without the navigation; everything else is inside the shell.
+ */
+export function RootRoutes() {
+  return (
+    <Routes>
+      <Route path="/oauth/authorize" element={<ConnectScreen />} />
+      <Route
+        path="*"
+        element={
+          <AppShell>
+            <AppRoutes />
+          </AppShell>
+        }
+      />
+    </Routes>
+  );
+}
+
 /** Providers without the router, so tests can wrap screens in a MemoryRouter. */
 export function Providers({ client, children }: { client: QueryClient; children: ReactNode }) {
   return (
@@ -86,9 +107,7 @@ export function App() {
       <Providers client={client}>
         <BrowserRouter>
           <AuthGate>
-            <AppShell>
-              <AppRoutes />
-            </AppShell>
+            <RootRoutes />
           </AuthGate>
         </BrowserRouter>
       </Providers>

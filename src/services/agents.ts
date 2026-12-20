@@ -1,5 +1,6 @@
 import { type Actor, PERMISSIONS, type Permission, requireOwner } from "../auth/actor";
 import { generateKey, hashKey, keyHint } from "../auth/keys";
+import { forgetApprovedClient, isMetadataDocumentClient, listGrants, oauthAvailable, oauthStore, revokeAgentGrants } from "../auth/oauth";
 import type { Env } from "../env";
 import { badRequest, conflict, newId, notFound, now } from "../lib/util";
 import { all, first, marks, run, stmt } from "./db";
@@ -19,7 +20,18 @@ export interface AgentGrantView {
   sender_address_ids: string[];
 }
 
-/** An agent as the owner sees it. The key hash is never returned; `key_hint` tells keys apart. */
+/**
+ * The app behind an oauth agent, as it described itself when the owner approved it. `name` is
+ * self-asserted; `verified_domain` is set only for a client identified by a metadata document URL
+ * (the domain that serves it).
+ */
+export interface OAuthClientView {
+  name: string;
+  redirect_host: string;
+  verified_domain: string | null;
+}
+
+/** An agent as the owner sees it. The key hash is never returned; `key_hint` tells keys apart (empty for oauth agents). */
 export interface AgentView {
   id: string;
   name: string;
@@ -29,6 +41,13 @@ export interface AgentView {
   last_used_at: string | null;
   revoked_at: string | null;
   grants: AgentGrantView[];
+  /** oauth agents only, else null. */
+  client: OAuthClientView | null;
+  /**
+   * oauth agents only, else null: whether the app still holds a live grant. False once the grant
+   * expired, the app signed out (token revocation), or OAuth storage is not configured.
+   */
+  connected: boolean | null;
 }
 
 export interface AgentGrantInput {
@@ -58,6 +77,9 @@ interface AgentRow {
   created_at: string;
   last_used_at: string | null;
   revoked_at: string | null;
+  oauth_client_id: string | null;
+  oauth_client_name: string | null;
+  oauth_redirect_host: string | null;
 }
 
 interface ValidGrant {
@@ -68,7 +90,7 @@ interface ValidGrant {
 
 const NAME_MAX = 80;
 const GRANTS_MAX = 100;
-const AGENT_COLUMNS = "id, name, kind, key_hint, created_at, last_used_at, revoked_at";
+const AGENT_COLUMNS = "id, name, kind, key_hint, created_at, last_used_at, revoked_at, oauth_client_id, oauth_client_name, oauth_redirect_host";
 
 function readName(value: unknown): string {
   const name = String(value ?? "").trim();
@@ -77,10 +99,11 @@ function readName(value: unknown): string {
   return name;
 }
 
+/** Only headless agents are added here. An oauth agent comes from approving the app (services/connect.ts). */
 function readKind(value: unknown): AgentKind {
-  if (value === undefined) return "headless";
-  if (!AGENT_KINDS.includes(value as AgentKind)) throw badRequest(`An agent's kind is ${AGENT_KINDS.join(" or ")}`);
-  return value as AgentKind;
+  if (value === undefined || value === "headless") return "headless";
+  if (value === "oauth") throw badRequest("A Claude app is added by connecting it from the app, not here");
+  throw badRequest(`An agent's kind is ${AGENT_KINDS.join(" or ")}`);
 }
 
 function readPermissions(input: unknown): PermissionFlags {
@@ -187,7 +210,28 @@ async function views(env: Env, agents: AgentRow[]): Promise<AgentView[]> {
         .map((sender) => sender.address_id),
     });
   }
-  return agents.map((agent) => ({ ...agent, grants: byAgent.get(agent.id)! }));
+  // A connected app is a row with an OAuth client (kind alone is not enough: before OAuth existed,
+  // createAgent accepted kind 'oauth' and gave such rows a key, which keeps working as a key).
+  const live = agents.some((agent) => agent.oauth_client_id) ? await liveGrantAgents(env) : new Set<string>();
+  return agents.map(({ oauth_client_id, oauth_client_name, oauth_redirect_host, ...agent }) => ({
+    ...agent,
+    grants: byAgent.get(agent.id)!,
+    client:
+      oauth_client_id
+        ? {
+            name: oauth_client_name ?? "",
+            redirect_host: oauth_redirect_host ?? "",
+            verified_domain: isMetadataDocumentClient(oauth_client_id) ? new URL(oauth_client_id).hostname : null,
+          }
+        : null,
+    connected: oauth_client_id ? live.has(agent.id) : null,
+  }));
+}
+
+/** Agent ids that hold at least one OAuth grant. Empty without OAuth storage. */
+async function liveGrantAgents(env: Env): Promise<Set<string>> {
+  if (!oauthAvailable(env)) return new Set();
+  return new Set((await listGrants(env)).map((grant) => grant.agentId).filter((id): id is string => !!id));
 }
 
 async function agentRow(env: Env, id: string): Promise<AgentRow> {
@@ -240,27 +284,126 @@ export async function updateAgent(
   return getAgent(env, actor, id);
 }
 
-/** Stops the key working at once. The record stays, so its drafts and sent mail still name it. */
+/**
+ * Stops the key working at once. The record stays, so its drafts and sent mail still name it.
+ * For a connected app ("Disconnect"), its OAuth grants and tokens are revoked as well. The row is
+ * what /mcp checks on every request, so it is written first; the grants follow.
+ */
 export async function revokeAgent(env: Env, actor: Actor, id: string): Promise<AgentView> {
   requireOwner(actor);
-  await agentRow(env, id);
+  const agent = await agentRow(env, id);
   await run(env.DB, "UPDATE agents SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL", now(), id);
+  if (agent.oauth_client_id) await releaseOAuthClient(env, agent, false);
   return getAgent(env, actor, id);
 }
 
 /** Removes the agent and its grants. Messages it wrote keep its name in author_name. */
 export async function deleteAgent(env: Env, actor: Actor, id: string): Promise<void> {
   requireOwner(actor);
+  const agent = await first<AgentRow>(env.DB, `SELECT ${AGENT_COLUMNS} FROM agents WHERE id = ?`, id);
   const result = await run(env.DB, "DELETE FROM agents WHERE id = ?", id);
-  if (!result.meta.changes) throw notFound("Agent");
+  if (!result.meta.changes || !agent) throw notFound("Agent");
+  if (agent.oauth_client_id) await releaseOAuthClient(env, agent, true);
+}
+
+/**
+ * After a connected app is revoked or deleted, its grants go (and with them every token). On
+ * delete, the client goes too when nothing else needs it:
+ * - a registered client's record, when no other live agent uses it;
+ * - a metadata-document client's approved mark, when no other agent row names it at all. Disconnect
+ *   keeps the mark, so the app's next refresh reaches the library and gets the invalid_grant it
+ *   expects (and then signs in again) rather than invalid_client.
+ */
+async function releaseOAuthClient(env: Env, agent: AgentRow, deleting: boolean): Promise<void> {
+  if (!oauthAvailable(env)) return;
+  await revokeAgentGrants(env, agent.id);
+  const clientId = agent.oauth_client_id;
+  if (!clientId || !deleting) return;
+  if (isMetadataDocumentClient(clientId)) {
+    const named = await first(env.DB, "SELECT 1 FROM agents WHERE oauth_client_id = ? AND id <> ?", clientId, agent.id);
+    if (!named) await forgetApprovedClient(env, clientId);
+    return;
+  }
+  const live = await first(env.DB, "SELECT 1 FROM agents WHERE oauth_client_id = ? AND revoked_at IS NULL AND id <> ?", clientId, agent.id);
+  if (!live) await oauthStore(env).deleteClient(clientId);
 }
 
 /** Issues a new key; the old one stops working. A revoked agent stays revoked: create a new one instead. */
 export async function rotateAgentKey(env: Env, actor: Actor, id: string): Promise<AgentWithKey> {
   requireOwner(actor);
   const agent = await agentRow(env, id);
+  if (agent.oauth_client_id) throw conflict("A connected app has no key. Disconnect it and connect it again from the app instead.");
   if (agent.revoked_at) throw conflict("This agent is revoked. Create a new agent instead.");
   const key = generateKey();
   await run(env.DB, "UPDATE agents SET key_hash = ?, key_hint = ? WHERE id = ?", await hashKey(key), keyHint(key), id);
   return { agent: await getAgent(env, actor, id), key };
+}
+
+/** What an approval on the connect page saves: the app's agent and its grants. */
+export interface OAuthAgentInput {
+  clientId: string;
+  clientName: string;
+  redirectHost: string;
+  name?: unknown;
+  grants?: unknown;
+}
+
+/** Checks a name and grants the way saving would, without writing; the approval page calls it first. */
+export async function checkAgentInput(env: Env, actor: Actor, input: { name?: unknown; grants?: unknown }): Promise<void> {
+  requireOwner(actor);
+  readName(input.name);
+  await readGrants(env, input.grants);
+}
+
+/**
+ * Creates the agent for an approved app, or updates it when the same registered client authorizes
+ * again (one live agent per registered client). A client identified by a metadata document URL is
+ * shared by every installation of that app (every Claude Code, say), so each approval of one is
+ * its own agent. Returns the agent id.
+ */
+export async function saveOAuthAgent(env: Env, actor: Actor, input: OAuthAgentInput): Promise<string> {
+  requireOwner(actor);
+  const name = readName(input.name);
+  const grants = await readGrants(env, input.grants);
+  if (!isMetadataDocumentClient(input.clientId)) {
+    const existing = await first<{ id: string }>(
+      env.DB,
+      "SELECT id FROM agents WHERE kind = 'oauth' AND oauth_client_id = ? AND revoked_at IS NULL ORDER BY created_at DESC LIMIT 1",
+      input.clientId,
+    );
+    if (existing) {
+      await env.DB.batch([
+        stmt(
+          env.DB,
+          "UPDATE agents SET name = ?, oauth_client_name = ?, oauth_redirect_host = ? WHERE id = ?",
+          name, input.clientName, input.redirectHost, existing.id,
+        ),
+        ...grantStatements(env, existing.id, grants),
+      ]);
+      return existing.id;
+    }
+  }
+  const id = newId();
+  await env.DB.batch([
+    stmt(
+      env.DB,
+      `INSERT INTO agents (id, name, kind, key_hash, key_hint, created_at, oauth_client_id, oauth_client_name, oauth_redirect_host)
+       VALUES (?, ?, 'oauth', ?, '', ?, ?, ?, ?)`,
+      id, name, `oauth:${id}`, now(), input.clientId, input.clientName, input.redirectHost,
+    ),
+    ...grantStatements(env, id, grants),
+  ]);
+  return id;
+}
+
+/** The live agent a registered client already has, for the approval page to start from. */
+export async function agentForClient(env: Env, actor: Actor, clientId: string): Promise<AgentView | null> {
+  requireOwner(actor);
+  if (isMetadataDocumentClient(clientId)) return null;
+  const row = await first<AgentRow>(
+    env.DB,
+    `SELECT ${AGENT_COLUMNS} FROM agents WHERE kind = 'oauth' AND oauth_client_id = ? AND revoked_at IS NULL ORDER BY created_at DESC LIMIT 1`,
+    clientId,
+  );
+  return row ? (await views(env, [row]))[0]! : null;
 }

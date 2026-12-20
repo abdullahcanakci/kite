@@ -63,7 +63,7 @@ describe("createAgent", () => {
     const { project, addresses } = await makeProject({ name: "Shop" });
     const { agent: created } = await createAgent(env, owner(), {
       name: "Shop bot",
-      kind: "oauth",
+      kind: "headless",
       grants: [
         {
           project_id: project.id,
@@ -72,7 +72,9 @@ describe("createAgent", () => {
         },
       ],
     });
-    expect(created.kind).toBe("oauth");
+    expect(created.kind).toBe("headless");
+    expect(created.client).toBeNull();
+    expect(created.connected).toBeNull();
     expect(created.grants).toEqual([
       {
         project_id: project.id,
@@ -118,6 +120,8 @@ describe("createAgent", () => {
     expect(await bad({ name: " " })).toBe(400);
     expect(await bad({ name: "x".repeat(81) })).toBe(400);
     expect(await bad({ kind: "robot" })).toBe(400);
+    // An oauth agent comes only from approving the app; it never gets a Kite key.
+    expect(await bad({ kind: "oauth" })).toBe(400);
     expect(await bad({ grants: "all" })).toBe(400);
     expect(await bad({ grants: [{}] })).toBe(400);
     expect(await bad({ grants: [{ project_id: crypto.randomUUID() }] })).toBe(404);

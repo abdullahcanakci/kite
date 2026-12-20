@@ -18,8 +18,11 @@ anyone, human or agent, changing it.
 
 - **Access is the only login for people.** The Worker verifies the Cloudflare Access token on
   every panel and API request (`src/auth/access.ts`). No passwords, sessions or user table.
-- **Agents use Kite-issued keys.** `/mcp` and the OAuth endpoints are outside Access. Keys are
-  stored only as SHA-256 hashes and shown once.
+- **Agents use credentials Kite issues:** keys, or OAuth tokens after the owner approves a Claude
+  app in the browser (`docs/mcp-oauth.md`). `/mcp` and the public OAuth endpoints (metadata, token,
+  registration) are outside Access; the approval page `/oauth/authorize` is behind it. Keys are
+  stored only as SHA-256 hashes and shown once; OAuth tokens only as hashes in `OAUTH_KV`. On
+  every `/mcp` request the agent row is read fresh, whichever credential was used.
 - **Every service function takes an `Actor`** (`src/auth/actor.ts`) and checks it. The HTTP API
   and the MCP tools are thin: they parse input, call a service, shape output. No operation exists
   in only one of them, and no permission check lives in a route.

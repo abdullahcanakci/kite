@@ -5,6 +5,7 @@
  */
 import type { Permission } from "../auth/actor";
 import type { AgentKind, AgentView, AgentWithKey } from "../services/agents";
+import type { ConnectDecision, ConnectRequestView } from "../services/connect";
 import type { BouncedAddress } from "../services/delivery";
 import type { DnsCheckResult } from "../services/dns";
 import type { AuthorKind, MessageCounts, MessageDetail, MessageDirection, MessagePage } from "../services/messages";
@@ -14,7 +15,8 @@ import type { PushEventKind, PushStatus, PushSubscriptionView, PushTestResult } 
 import type { ProjectSetup, SetupAvailability, SetupRunResult, SetupStepKey, Zone } from "../services/setup";
 import type { RenderedTemplate, Template } from "../services/templates";
 
-export type { AgentGrantView, AgentKind, AgentView, AgentWithKey, PermissionFlags } from "../services/agents";
+export type { AgentGrantView, AgentKind, AgentView, AgentWithKey, OAuthClientView, PermissionFlags } from "../services/agents";
+export type { ConnectDecision, ConnectRequestView } from "../services/connect";
 export type { Permission } from "../auth/actor";
 export type { BouncedAddress } from "../services/delivery";
 export type { DnsCheck, DnsCheckResult, DnsCheckStatus, DnsRecordType } from "../services/dns";
@@ -256,6 +258,24 @@ export interface AgentResponse {
 }
 /** Create and rotate only: the one time the key is shown. */
 export type AgentKeyResponse = AgentWithKey;
+
+// ---- Connecting an app (OAuth approval)
+
+/** POST /api/oauth/authorize: the query string the browser arrived at /oauth/authorize with. */
+export interface BeginConnectRequest {
+  query: string;
+}
+export type BeginConnectResponse = ConnectRequestView;
+export interface ApproveConnectRequest {
+  handle: string;
+  name: string;
+  grants: AgentGrantRequest[];
+}
+export interface DenyConnectRequest {
+  handle: string;
+}
+/** Approve and deny: where the browser goes next. */
+export type ConnectDecisionResponse = ConnectDecision;
 
 // ---- Bounces
 

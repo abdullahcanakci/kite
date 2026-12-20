@@ -2,10 +2,9 @@ import { render } from "@testing-library/react";
 import { type ReactNode, StrictMode } from "react";
 import { MemoryRouter } from "react-router";
 import { vi } from "vitest";
-import { AppRoutes, createQueryClient, Providers } from "../src/App";
+import { createQueryClient, Providers, RootRoutes } from "../src/App";
 import type { Address, MessageDetail, MessageSummary, Project, ProjectDetail, Template } from "../src/api/types";
 import { AuthGate } from "../src/shell/AuthGate";
-import { AppShell } from "../src/shell/AppShell";
 
 export interface Call {
   method: string;
@@ -61,9 +60,7 @@ export function renderApp(path: string, { strict = false }: { strict?: boolean }
     <Providers client={client}>
       <MemoryRouter initialEntries={[path]}>
         <AuthGate>
-          <AppShell>
-            <AppRoutes />
-          </AppShell>
+          <RootRoutes />
         </AuthGate>
       </MemoryRouter>
     </Providers>

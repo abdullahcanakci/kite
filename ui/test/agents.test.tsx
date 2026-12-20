@@ -30,6 +30,8 @@ const agent = (over: Partial<AgentView> = {}): AgentView => ({
       sender_address_ids: ["a3"],
     },
   ],
+  client: null,
+  connected: null,
   ...over,
 });
 
@@ -66,6 +68,8 @@ describe("Agents", () => {
     renderApp("/agents");
     fireEvent.click(await screen.findByRole("button", { name: "Add agent" }));
     const dialog = await screen.findByRole("dialog", { name: "Add an agent" });
+    // The modal opens on "Claude app" (how to connect one); a key is for a headless agent.
+    fireEvent.click(within(dialog).getByRole("button", { name: "Headless agent" }));
     fireEvent.change(within(dialog).getByRole("textbox", { name: "Name" }), { target: { value: "billing-agent" } });
     fireEvent.click(within(dialog).getByRole("checkbox", { name: "Northwind" }));
     const permissions = within(dialog).getByRole("group", { name: "Email" });

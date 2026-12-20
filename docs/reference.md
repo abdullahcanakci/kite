@@ -13,9 +13,12 @@ sources are in `docs/cloudflare-notes.md`. Paths below are relative to the repos
   messages and bodies; bodies never go into D1.
 - **People** sign in through Cloudflare Access and nothing else. The Worker verifies the Access JWT
   on every panel and API request and has no passwords or sessions of its own.
-- **Agents** call `/mcp` with a key Kite issues. Keys are scoped per project (read mail, draft,
-  send with templates, send free-form, read templates, write templates) and to the sender addresses
-  the owner picks. Only a key's SHA-256 hash is stored, and keys can be rotated or revoked.
+- **Agents** call `/mcp` with a key Kite issues (headless agents), or with an OAuth access token
+  Kite issues after the owner approves a Claude app in the browser (agents of kind `oauth`,
+  `docs/mcp-oauth.md`). Either way the agent is scoped per project (read mail, draft, send with
+  templates, send free-form, read templates, write templates) and to the sender addresses the owner
+  picks. Only a key's SHA-256 hash is stored; OAuth tokens live hashed in the `OAUTH_KV` namespace.
+  Keys can be rotated or revoked; apps can be edited or disconnected.
 - **Drafts.** An agent without a send permission leaves drafts; mail goes out only when the owner
   approves it.
 - The panel and the MCP tools call the same service functions, which do every permission check.
@@ -56,7 +59,10 @@ when Cloudflare accepted it, 502 with `sent: false` and an `error` when it did n
 | `POST /api/messages/:id/approve` | Send a draft; `{ version }` from the draft as shown, else 409 `draft_changed` |
 | `POST /api/messages/:id/discard`, `.../retry`, `.../resolve` | Discard a draft, resend a failed one, settle one stuck in `sending` (`{ outcome }`) |
 | `GET, POST /api/agents`, `GET, PATCH, DELETE /api/agents/:id` | Agents; the key is in the create response only |
-| `POST /api/agents/:id/revoke`, `POST /api/agents/:id/rotate` | Revoke; issue a new key (shown once) |
+| `POST /api/agents/:id/revoke`, `POST /api/agents/:id/rotate` | Revoke (for a connected app: disconnect, which also revokes its OAuth grants); issue a new key (shown once; 409 for a connected app, which has no key) |
+| `POST /api/oauth/authorize` | The approval page opening: `{ query }` (the `/oauth/authorize` query string) → `{ handle, client, agent }` and a `__Host-oauth-consent-…` cookie that binds the handle to this browser. 400 `oauth_request_invalid` (with `details.redirect_to` only when the client and its exact redirect URI were validated), 400 `oauth_client_unverifiable`, 503 `oauth_unavailable` without `OAUTH_KV` |
+| `POST /api/oauth/approve` | `{ handle, name, grants }` → `{ redirect_to }` (the app's redirect URI with `code`, `state`, `iss`). Name and grants are checked first, then the handle is used up |
+| `POST /api/oauth/deny` | `{ handle }` → `{ redirect_to }` with `error=access_denied` |
 | `GET /api/projects/:id/bounced`, `DELETE /api/projects/:id/bounced/:address` | Bounced addresses |
 | `GET /api/push` | `{ available, missing, public_key?, subscriptions }`: whether push is configured (`missing` names settings, never values), the VAPID public key for `PushManager.subscribe`, and every device |
 | `POST /api/push/subscriptions` | Add or update this device: `{ subscription: PushSubscription.toJSON(), old_endpoint?, label?, events?, hide_details? }` → 201 `{ subscription }`. 400 for an endpoint off the push-service allowlist or bad keys; 409 `push_unavailable` without a key; 409 past 20 devices |
@@ -236,4 +242,20 @@ Tools: `list_projects`, `list_messages`, `get_message`, `list_templates`, `get_t
 `send_email`. Every agent sees the same list; what a call may do is decided by the agent's grants,
 and a refused call is a tool error naming the missing permission. Drafts go out only when the owner
 approves them in the panel. Projects are named by id or domain. Transport details and the protocol
-versions served are in `docs/mcp-notes.md`; OAuth for Claude apps is planned (`docs/mcp-oauth.md`).
+versions served are in `docs/mcp-notes.md`.
+
+### Claude apps (OAuth)
+
+Claude apps connect with only the URL; see README, "Connect a Claude app", and `docs/mcp-oauth.md`.
+The routes:
+
+| Path | Access | What it is |
+| --- | --- | --- |
+| `/mcp` | public | MCP. A 401 carries `WWW-Authenticate: Bearer realm="kite", resource_metadata="https://<host>/.well-known/oauth-protected-resource/mcp"` (plus `error="invalid_token"` when a credential was refused) |
+| `/.well-known/oauth-protected-resource/mcp`, `/.well-known/oauth-protected-resource` | public | RFC 9728 metadata naming `https://<host>/mcp` and the issuer `https://<host>` |
+| `/.well-known/oauth-authorization-server` | public | RFC 8414 metadata (library) |
+| `/oauth/token` | public | Code exchange, refresh, RFC 7009 revocation (library) |
+| `/oauth/register` | public | RFC 7591 registration (library), behind Kite's limits |
+| `/oauth/authorize` | Access | The approval page (the panel), which calls `/api/oauth/*` |
+
+Any other `/oauth/…` path is a 404 and never the panel.

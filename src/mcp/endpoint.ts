@@ -1,6 +1,7 @@
 import { createMcpHandler } from "@modelcontextprotocol/server";
 import type { Actor } from "../auth/actor";
 import { agentFromRequest } from "../auth/bearer";
+import { issuerFor, oauthAvailable, resourceMetadataUrl } from "../auth/oauth";
 import type { Env } from "../env";
 import type { Defer } from "../services/push";
 import { kiteMcpServer } from "./tools";
@@ -47,8 +48,9 @@ function withHeaders(response: Response): Response {
 }
 
 /**
- * /mcp, outside Access. Agents bring `Authorization: Bearer kite_...`; a Cloudflare Access token is
- * ignored here and is never a substitute. Order: method, Origin, credentials, then the body.
+ * /mcp, outside Access. Agents bring `Authorization: Bearer kite_...` or an OAuth access token Kite
+ * issued; a Cloudflare Access token is ignored here and is never a substitute. Order: method,
+ * Origin, credentials, then the body.
  */
 export async function mcpEndpoint(request: Request, env: Env, ctx?: ExecutionContext): Promise<Response> {
   try {
@@ -57,6 +59,19 @@ export async function mcpEndpoint(request: Request, env: Env, ctx?: ExecutionCon
     console.error("MCP endpoint failed", error);
     return withHeaders(rpcError(500, -32603, "Internal error"));
   }
+}
+
+/**
+ * The 401 challenge (RFC 6750). With OAuth set up it names the protected resource metadata
+ * (RFC 9728), which is how an MCP client finds the authorization server; `invalid_token` when a
+ * credential was sent and refused.
+ */
+function challenge(request: Request, env: Env, presented: boolean): string {
+  const parts = ['Bearer realm="kite"'];
+  const issuer = issuerFor(request);
+  if (oauthAvailable(env) && issuer) parts.push(`resource_metadata="${resourceMetadataUrl(issuer)}"`);
+  if (presented) parts.push('error="invalid_token"');
+  return parts.join(", ");
 }
 
 /*
@@ -78,12 +93,13 @@ async function serve(request: Request, env: Env, ctx?: ExecutionContext): Promis
   if (origin !== null && origin !== new URL(request.url).origin) {
     return rpcError(403, -32000, "Cross-origin requests are not allowed");
   }
-  const actor = await agentFromRequest(request, env);
-  if (!actor) {
-    return rpcError(401, -32001, "Unauthorized: send a Kite agent key as Authorization: Bearer <key>", {
-      "WWW-Authenticate": 'Bearer realm="kite"',
+  const auth = await agentFromRequest(request, env);
+  if (!auth.actor) {
+    return rpcError(401, -32001, "Unauthorized: send a Kite agent key or an OAuth access token as Authorization: Bearer <token>", {
+      "WWW-Authenticate": challenge(request, env, auth.presented),
     });
   }
+  const actor = auth.actor;
   if (STREAMING_METHODS.has(request.headers.get("Mcp-Method") ?? "")) {
     return rpcError(404, -32601, "Method not found: Kite does not push notifications");
   }

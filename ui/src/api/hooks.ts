@@ -3,6 +3,7 @@ import { api, ApiRequestError } from "./client";
 import type {
   ComposeRequest,
   CreateAddressRequest,
+  ApproveConnectRequest,
   CreateAgentRequest,
   CreateProjectRequest,
   CreateTemplateRequest,
@@ -395,6 +396,34 @@ export function useDeleteAgent() {
     onSuccess: () => client.invalidateQueries({ queryKey: keys.agents }),
   });
 }
+
+// ---- Connecting an app (the OAuth approval page)
+
+/**
+ * Opens the approval for the authorization request in `query` (the /oauth/authorize query string).
+ * Asked once per page: each call starts a new one-time consent transaction on the server, so it is
+ * never refetched or retried.
+ */
+export const useConnectRequest = (query: string) =>
+  useQuery({
+    queryKey: ["connect", query] as const,
+    queryFn: () => api.beginConnect(query),
+    staleTime: Infinity,
+    gcTime: Infinity,
+    retry: false,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+  });
+
+export function useApproveConnect() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (body: ApproveConnectRequest) => api.approveConnect(body),
+    onSuccess: () => client.invalidateQueries({ queryKey: keys.agents }),
+  });
+}
+
+export const useDenyConnect = () => useMutation({ mutationFn: (handle: string) => api.denyConnect(handle) });
 
 // ---- Push notifications (this device and the device list)
 

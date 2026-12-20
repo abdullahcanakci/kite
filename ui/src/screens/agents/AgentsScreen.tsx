@@ -40,8 +40,9 @@ const KIND_LABEL: Record<AgentView["kind"], string> = {
 
 /**
  * Agents: who can reach Kite over MCP, with what, and from where. Adding a headless agent or
- * replacing a key shows the key once. Connecting a Claude app through the browser (OAuth) is not
- * built in the backend yet, so this screen offers headless agents only.
+ * replacing a key shows the key once. A Claude app connects itself by URL and is approved in the
+ * browser (ConnectScreen); it then shows here as an agent of kind 'oauth', with the same editor,
+ * and Disconnect instead of a key.
  */
 export function AgentsScreen() {
   const agents = useAgents();
@@ -90,7 +91,7 @@ export function AgentsScreen() {
     <div className="page agents-page">
       <PageHeader
         title="Agents"
-        subtitle="Every agent connects over MCP with its own key, limited to the projects and permissions you gave it."
+        subtitle="Every agent connects over MCP, limited to the projects and permissions you gave it: Claude apps by your approval in the browser, headless agents with a key."
         actions={
           list.length > 0 && (
             <Button variant="filled" className="fab-on-phone" onClick={() => setDialog({ kind: "add" })} disabled={!projects.data}>
@@ -125,7 +126,10 @@ export function AgentsScreen() {
             </Button>
           }
         >
-          <p>Connect a headless agent over MCP. Each gets its own key, limited to the projects and permissions you choose.</p>
+          <p>
+            Connect a Claude app by Kite’s address and approve it in the browser, or give a headless agent its own key. Each is limited to
+            the projects and permissions you choose.
+          </p>
         </EmptyState>
       )}
       {ready && list.length > 0 && <AgentTable agents={list} projects={details} onAction={setDialog} />}
@@ -149,7 +153,7 @@ export function AgentsScreen() {
           busy={update.isPending}
           error={update.error ? errorText(update.error) : null}
           onSubmit={(values) => void save(dialog.agent, values)}
-          onReplaceKey={() => setDialog({ kind: "rotate", agent: dialog.agent })}
+          onReplaceKey={dialog.agent.client ? undefined : () => setDialog({ kind: "rotate", agent: dialog.agent })}
           onClose={() => {
             update.reset();
             close();
@@ -175,8 +179,8 @@ export function AgentsScreen() {
       {dialog?.kind === "revoke" && (
         <ConfirmDialog
           danger
-          title={`Revoke ${dialog.agent.name}?`}
-          confirmLabel="Revoke"
+          title={dialog.agent.client ? `Disconnect ${dialog.agent.name}?` : `Revoke ${dialog.agent.name}?`}
+          confirmLabel={dialog.agent.client ? "Disconnect" : "Revoke"}
           busy={revoke.isPending}
           error={revoke.error ? errorText(revoke.error) : null}
           onCancel={() => {
@@ -185,11 +189,13 @@ export function AgentsScreen() {
           }}
           onConfirm={async () => {
             await revoke.mutateAsync(dialog.agent.id);
-            notify(`${dialog.agent.name} revoked`);
+            notify(`${dialog.agent.name} ${dialog.agent.client ? "disconnected" : "revoked"}`);
             close();
           }}
         >
-          Its key stops working at once and cannot be replaced; to connect it again, add a new agent. Its drafts and sent mail stay.
+          {dialog.agent.client
+            ? "Its access stops at once, tokens included. To use it again, connect it again from the app; that adds a new entry. Its drafts and sent mail stay."
+            : "Its key stops working at once and cannot be replaced; to connect it again, add a new agent. Its drafts and sent mail stay."}
         </ConfirmDialog>
       )}
       {dialog?.kind === "delete" && (
@@ -209,7 +215,8 @@ export function AgentsScreen() {
             close();
           }}
         >
-          Its key stops working at once. Mail it already sent and drafts it left stay where they are. This can’t be undone.
+          {dialog.agent.client ? "Its access stops at once." : "Its key stops working at once."} Mail it already sent and drafts it
+          left stay where they are. This can’t be undone.
         </ConfirmDialog>
       )}
     </div>
@@ -241,9 +248,10 @@ function AgentTable({ agents, projects, onAction }: { agents: AgentView[]; proje
         <tbody>
           {agents.map((agent) => {
             const items: MenuItem[] = [{ label: "Edit", onSelect: () => onAction({ kind: "edit", agent }) }];
+            const app = !!agent.client;
             if (!agent.revoked_at) {
-              items.push({ label: "Replace key", onSelect: () => onAction({ kind: "rotate", agent }) });
-              items.push({ label: "Revoke", danger: true, onSelect: () => onAction({ kind: "revoke", agent }) });
+              if (!app) items.push({ label: "Replace key", onSelect: () => onAction({ kind: "rotate", agent }) });
+              items.push({ label: app ? "Disconnect" : "Revoke", danger: true, onSelect: () => onAction({ kind: "revoke", agent }) });
             }
             items.push({ label: "Delete", danger: true, onSelect: () => onAction({ kind: "delete", agent }) });
             return (
@@ -251,12 +259,25 @@ function AgentTable({ agents, projects, onAction }: { agents: AgentView[]; proje
                 <th scope="row" className="strong">
                   <span className="stack-tight">
                     <span>{agent.name}</span>
-                    <span className="mono muted small" title="The key's last four characters">
-                      kite_…{agent.key_hint}
-                    </span>
+                    {app && agent.client ? (
+                      <span className="muted small agent-client">
+                        {agent.client.verified_domain ? `${agent.client.name} · ${agent.client.verified_domain}` : agent.client.name}
+                        {" · connected "}
+                        {longDate(agent.created_at)}
+                      </span>
+                    ) : (
+                      <span className="mono muted small" title="The key's last four characters">
+                        kite_…{agent.key_hint}
+                      </span>
+                    )}
                     {agent.revoked_at && (
                       <span>
-                        <Chip tone="danger">Revoked</Chip>
+                        <Chip tone="danger">{app ? "Disconnected" : "Revoked"}</Chip>
+                      </span>
+                    )}
+                    {app && !agent.revoked_at && agent.connected === false && (
+                      <span title="The app no longer holds access: it signed out, or its access expired. Connect it again from the app.">
+                        <Chip>Not connected</Chip>
                       </span>
                     )}
                   </span>

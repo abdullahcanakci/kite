@@ -11,6 +11,7 @@ import { afterEach, beforeEach, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import {
+  ACCESS_PUBLIC_PATHS,
   CHECKED_WRANGLER,
   VAPID_SECRET,
   ensureVapidKey,
@@ -29,6 +30,7 @@ const repo = fileURLToPath(new URL("..", import.meta.url));
 const AUD = "a".repeat(64);
 const ACCOUNT = "0123456789abcdef0123456789abcdef";
 const DB_ID = "11111111-2222-4333-8444-555555555555";
+const KV_ID = "0123456789abcdef0123456789abcdef";
 const VALID = {
   KITE_HOSTNAME: "mail.example.com",
   ACCESS_TEAM_DOMAIN: "your-team.cloudflareaccess.com",
@@ -136,6 +138,40 @@ describe("buildLocalConfig", () => {
     assert.equal(config.main, "src/index.ts");
     assert.equal(config.assets.directory, "./ui/dist");
     assert.deepEqual(config.send_email, [{ name: "EMAIL" }]);
+  });
+
+  test("keeps the OAuth KV binding without an id, and the compatibility flag CIMD needs", () => {
+    const config = buildLocalConfig(template(), values);
+    assert.deepEqual(config.kv_namespaces, [{ binding: "OAUTH_KV" }]);
+    assert.deepEqual(config.compatibility_flags, ["global_fetch_strictly_public"]);
+  });
+
+  test("keeps a KV id wrangler wrote back, and drops anything that is not one", () => {
+    const previous = buildLocalConfig(template(), values);
+    previous.kv_namespaces[0].id = KV_ID;
+    assert.equal(buildLocalConfig(template(), values, previous).kv_namespaces[0].id, KV_ID);
+    previous.kv_namespaces[0].id = "not-an-id";
+    assert.equal("id" in buildLocalConfig(template(), values, previous).kv_namespaces[0], false);
+    const withId = template();
+    withId.kv_namespaces[0].id = KV_ID;
+    assert.equal("id" in buildLocalConfig(withId, values).kv_namespaces[0], false);
+  });
+
+  test("refuses a template without the OAuth KV binding", () => {
+    const t = template();
+    delete t.kv_namespaces;
+    assert.throws(() => buildLocalConfig(t, values), /no KV binding named OAUTH_KV/);
+  });
+
+  test("lists exactly the Access public paths that test/oauth.test.ts pins, plus /mcp", () => {
+    assert.deepEqual([...ACCESS_PUBLIC_PATHS].sort(), [
+      "/.well-known/oauth-authorization-server",
+      "/.well-known/oauth-protected-resource",
+      "/.well-known/oauth-protected-resource/mcp",
+      "/mcp",
+      "/oauth/register",
+      "/oauth/token",
+    ]);
   });
 
   test("drops the template's placeholder database id", () => {
@@ -254,6 +290,15 @@ describe("check, config and deploy", () => {
     writeFileSync(join(root, LOCAL_FILE), JSON.stringify(patched, null, 2));
     assert.equal(await main(["config"], { root, run: fakeRunner().run, log }), 0);
     assert.equal(parseJsonc(readFileSync(join(root, LOCAL_FILE), "utf8")).d1_databases[0].database_id, DB_ID);
+
+    // The KV namespace id, written back on the deploy that created it, survives a re-run as well.
+    const again = parseJsonc(readFileSync(join(root, LOCAL_FILE), "utf8"));
+    again.kv_namespaces[0].id = KV_ID;
+    writeFileSync(join(root, LOCAL_FILE), JSON.stringify(again, null, 2));
+    assert.equal(await main(["config"], { root, run: fakeRunner().run, log }), 0);
+    const kept = parseJsonc(readFileSync(join(root, LOCAL_FILE), "utf8"));
+    assert.equal(kept.kv_namespaces[0].id, KV_ID);
+    assert.equal(kept.d1_databases[0].database_id, DB_ID);
   });
 
   test("config refuses an invalid .env and writes nothing", async () => {
@@ -304,6 +349,14 @@ describe("check, config and deploy", () => {
     assert.match(text, /npm run deploy` will/);
     assert.match(text, /npx wrangler deploy --config wrangler\.local\.jsonc/);
     assert.match(text, /must not have a CNAME record/);
+    assert.match(text, /KV "kite-oauth-kv"/);
+  });
+
+  test("after a deploy, names every public path override connecting Claude apps needs", async () => {
+    assert.equal(await deploy({ root, run: fakeRunner({ "wrangler whoami": LOGGED_IN }).run, log }), 0);
+    const text = out.join("\n");
+    for (const path of ACCESS_PUBLIC_PATHS) assert.ok(text.includes(path), path);
+    assert.match(text, /\/oauth\/authorize stays behind Access/);
   });
 
   test("check refuses an old Node", async () => {

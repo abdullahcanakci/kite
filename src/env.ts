@@ -4,6 +4,12 @@ export interface Env {
   EMAIL: SendEmail;
   /** The built panel (ui/dist), served only through `servePanel`. */
   ASSETS: Fetcher;
+  /**
+   * OAuth clients, grants and tokens (src/auth/oauth.ts), kept by @cloudflare/workers-oauth-provider:
+   * tokens, codes and secrets only as hashes, grant props encrypted. Optional: without it, connecting
+   * Claude apps reports itself unavailable and Kite keys work as before.
+   */
+  OAUTH_KV?: KVNamespace;
 
   /** Cloudflare Access team domain, e.g. "your-team.cloudflareaccess.com". */
   ACCESS_TEAM_DOMAIN?: string;
