@@ -1,236 +1,296 @@
 # Kite
 
 A small self-hosted email hub that runs as one Cloudflare Worker. It receives mail for several
-projects (one domain each), sends mail from them, keeps per-project templates, and exposes the same
-operations to a web panel for its owner and to AI agents over MCP.
+projects (one domain each), sends mail from them, keeps per-project templates, and gives its owner a
+web panel and AI agents the same operations over MCP.
 
-## Status
+**Status:** the backend, the panel and the deploy tooling are built and tested locally. Kite has
+**not yet been run on a real Cloudflare account**. Your deploy may be the first, so read "First
+deploy: things not yet verified" below before you start.
 
-Backend in progress; not yet deployable. The services, the inbound email handler, the panel's HTTP
-API and the MCP endpoint for agents exist with tests. The Worker serves the built panel behind
-Access; the panel itself is still being written.
+## Requirements
 
-## Architecture
+- A Cloudflare account, with the domain for Kite's own host (say `mail.example.com`) as an active
+  zone on Cloudflare DNS. Each project's domain must also be a zone on Cloudflare DNS: Email Service
+  requires it.
+- Plan. Email Routing, Email Sending and Queues all work on Workers Free, but on Free, Email Sending
+  sends only to verified destination addresses in your account. To send to anyone else you need
+  **Workers Paid** (3,000 emails a month included). Free also limits a request to 50 subrequests,
+  which is why one setup run handles at most 8 addresses.
+- The Cloudflare products Kite uses: Workers (with static assets), D1, R2, Queues, Email Routing,
+  Email Sending (beta), and Cloudflare Access (Zero Trust) for sign-in.
+- Node.js 22 (22.19 or later) or 24, npm and git.
 
-- **One Worker.** `email()` takes inbound mail from Cloudflare Email Routing; `fetch()` serves the
-  API, the panel and `/mcp`.
-- **Sending** goes through Cloudflare Email Sending (the `send_email` binding).
-- **Storage.** D1 holds metadata (projects, addresses, templates, agents, message rows). R2 holds raw
-  messages and bodies; bodies never go into D1.
-- **People** sign in through Cloudflare Access and nothing else. The Worker verifies the Access JWT
-  on every panel and API request and has no passwords or sessions of its own.
-- **Agents** call `/mcp` with a key Kite issues. Keys are scoped per project (read mail, draft,
-  send with templates, send free-form, read templates, write templates) and to the sender addresses
-  the owner picks. Only a key's SHA-256 hash is stored, and keys can be rotated or revoked.
-- **Drafts.** An agent without a send permission leaves drafts; mail goes out only when the owner
-  approves it.
-- The panel and the MCP tools call the same service functions, which do every permission check.
+## Deploy your own
 
-## HTTP API (`/api`)
+### 1. Clone and install
 
-The panel's API, for the owner only. JSON in and out, snake_case fields as the services use. Types
-for every request and response body are in `src/api/types.ts`.
+```sh
+git clone <this repository's URL> kite
+cd kite
+npm install            # add --legacy-peer-deps if npm reports a peer dependency conflict
+```
 
-**Auth.** Every `/api` request must carry a valid Cloudflare Access token (`Cf-Access-Jwt-Assertion`,
-which Access adds at the edge). The Worker verifies it itself against `ACCESS_TEAM_DOMAIN` and
-`ACCESS_AUD`; agent keys do not work here. State-changing requests that carry an `Origin` must come
-from the Worker's own origin, and a body must be `application/json`.
+`npm install` at the root also installs the panel's dependencies (`ui/` has its own
+`package.json`). A `postinstall` step runs `npm ci` in `ui/`, which follows `ui/package-lock.json`
+exactly and never rewrites it, so updates refresh `ui/` too.
 
-**Errors** are `{ "error": { "code", "message", "details"? } }` with the matching status. Anything
-that sends (compose with `mode: "send"`, approve, retry) answers `{ message, warnings, sent }`: 200
-when Cloudflare accepted it, 502 with `sent: false` and an `error` when it did not.
+### 2. Cloudflare Access
 
-| Route | What it does |
-| --- | --- |
-| `GET /api/me` | `{ email }` of the signed-in owner |
-| `GET /api/counts` | `{ drafts_pending }`: agents' drafts waiting for approval, all projects |
-| `GET, POST /api/projects` | List, create |
-| `GET, PATCH, DELETE /api/projects/:id` | Read (with addresses and the last DNS check), update name and colour, delete |
-| `POST /api/projects/:id/dns-check` | Look the project's records up in public DNS, store the statuses: `{ project, dns }` |
-| `GET /api/setup` | `{ available, missing }`: whether Cloudflare setup automation is configured (`missing` names variables, never values) |
-| `GET /api/zones` | `{ available, zones }`: the account's zones for the domain picker, each with the `project_id` that uses it |
-| `GET, POST /api/projects/:id/setup` | The last setup result; run setup (`{ steps?, confirm_catch_all? }`): `{ setup, project, dns }` |
-| `POST /api/projects/:id/addresses`, `PATCH, DELETE /api/addresses/:id` | Addresses. With automation each has a routing rule; a catch-all needs `confirm_catch_all: true`; a rule Cloudflare will not remove makes the delete a 502 and keeps the address |
-| `GET /api/templates?project_id=` | List templates |
-| `POST /api/projects/:id/templates`, `GET, PATCH, DELETE /api/projects/:id/templates/:templateId` | Templates |
-| `POST /api/projects/:id/templates/:templateId/render` | Preview with `{ variables, use_samples? }` |
-| `POST /api/templates/preview` | Preview unsaved content: `{ project_id, subject, html?, text?, samples?, variables?, use_samples? }`; nothing is stored |
-| `GET /api/messages` | List; filters `project_id`, `direction`, `status` (comma list), `author_kind` (`external`, `owner`, `agent`), `thread_id`, `q`, `limit`, `cursor` |
-| `GET /api/messages/:id`, `GET /api/messages/:id/raw` | Read; download the `.eml` (always an attachment) |
-| `POST /api/messages` | `{ mode: "send" \| "draft", ... }` |
-| `PATCH /api/messages/:id` | Edit a draft |
-| `POST /api/messages/:id/approve` | Send a draft; `{ version }` from the draft as shown, else 409 `draft_changed` |
-| `POST /api/messages/:id/discard`, `.../retry`, `.../resolve` | Discard a draft, resend a failed one, settle one stuck in `sending` (`{ outcome }`) |
-| `GET, POST /api/agents`, `GET, PATCH, DELETE /api/agents/:id` | Agents; the key is in the create response only |
-| `POST /api/agents/:id/revoke`, `POST /api/agents/:id/rotate` | Revoke; issue a new key (shown once) |
-| `GET /api/projects/:id/bounced`, `DELETE /api/projects/:id/bounced/:address` | Bounced addresses |
+Access is the only login. The Worker checks the Access token on every panel and API request, so
+it needs the team domain and the application's AUD tag.
 
-## DNS checks
+1. Zero Trust › Access controls › Applications › Add an application › **Self-hosted**. Add a
+   public hostname: your Kite host, e.g. `mail.example.com`, with no path.
+2. Add a policy: action **Allow**, include **Emails** = your email address.
+3. Leave `/mcp` open for agents, which bring their own Kite key. Under **Destinations › Public path
+   overrides › Manage public paths**, add `/mcp` for the host, then **Apply** and **Save** the
+   application. A pattern has no implicit wildcard, so this opens exactly `/mcp`. Older dashboards
+   have no overrides. There, add a second self-hosted application for `mail.example.com/mcp` with a
+   **Bypass** policy that includes **Everyone**.
+4. Copy the **Application Audience (AUD) Tag** from the application's **Additional settings** (64
+   hex characters). Copy your **team domain** too, `<your-team>.cloudflareaccess.com`, from Zero
+   Trust settings. Write the team domain without `https://`.
 
-Kite checks a project's DNS by looking the records up itself, in public DNS, through Cloudflare's
-DNS-over-HTTPS resolver (`cloudflare-dns.com`). It needs no Cloudflare API token and no binding: the
-records Email Routing and Email Sending add are public. It looks up only names under the project's own
-domain: the apex MX and SPF and the `cf2024-1._domainkey` key (receiving), the `cf-bounce` MX and SPF
-and the `cf-bounce._domainkey` key (sending), and `_dmarc`. The result sets the project's receiving
-and sending status, which nothing else changes. A lookup that fails is "unknown" and leaves the stored
-status as it was. DNS cannot show whether Email Routing's rules deliver to this Worker, whether the
-domain is onboarded for Email Sending, or whether a DKIM key is the right one; a test message proves
-receiving. Details and sources: `docs/cloudflare-notes.md`, "DNS records". The check is owner-only,
-so there is no MCP tool for it.
+### 3. Settings: `.env`
 
-## Cloudflare setup automation
+```sh
+cp .env.example .env
+```
 
-Optional. With an API token stored as a Worker secret, Kite sets a project's domain up in Cloudflare
-itself when you add the project: the panel then picks the domain from your zones and shows each
-step's result. Without the token, every part of it reports "not available" and the panel shows the
-manual steps instead, exactly as before. The code is `src/services/setup.ts` and
-`src/services/routing.ts`, over a small client with a fixed host (`src/lib/cloudflare.ts`).
+Fill in `KITE_HOSTNAME`, `ACCESS_TEAM_DOMAIN`, `ACCESS_AUD` and `CLOUDFLARE_ACCOUNT_ID` (dashboard
+› Account home › Account ID). Each key is explained in `.env.example`. The optional names (Worker,
+D1 database, R2 bucket, queue) have defaults; change them only before the first deploy. `.env`
+is gitignored. Leave the `CLOUDFLARE_LOAD_DEV_VARS_FROM_DOT_ENV=false` line in. Without it,
+`wrangler dev` loads this file into the local Worker.
 
-**What a run does.** Each step reads first and writes only what is missing, so running it again
-changes nothing. Each step reports `done`, `skipped`, `failed` (with Cloudflare's message, token
-removed), `needs_action` (with what to do) or `unavailable`.
+### 4. Log wrangler in
 
-1. **Zone.** Finds the active zone named exactly the project's domain in `CLOUDFLARE_ACCOUNT_ID`
-   and stores its id. A domain that is not a zone of its own is `needs_action`.
-2. **Email Routing.** Turns it on when it is off. If the domain already has MX records that are
-   not Cloudflare's (mail goes elsewhere today), Kite changes nothing and says so.
-3. **Routing rules.** One rule per address (`to` the address, action: the Worker named
-   `KITE_WORKER_NAME`), named `Kite: <address>`, its id stored on the address. Rules follow
-   addresses as you add and remove them. A rule that already handles an address and is not Kite's
-   is left alone and reported. The catch-all address maps to the zone's catch-all rule, which Kite
-   points at itself only with your confirmation (`confirm_catch_all: true`) and only when it is not
-   already on for something else; removing the address turns it off again. Rules are written only
-   after setup found the zone and turned Email Routing on. At most 8 addresses are tried per run
-   (on the Free plan a request may make 50 subrequests, D1 queries included); run again for more.
-4. **Email Sending.** Onboards the domain (or adopts it if it already is) and reads Cloudflare's
-   DNS status for it.
-5. **Delivery events.** Finds the queue `KITE_EVENTS_QUEUE` and makes sure one event subscription
-   sends this domain's sending events to it.
+```sh
+npx wrangler login     # opens a browser; simplest
+```
 
-After a run that found the zone, the DNS check runs too, so the stored receiving and sending
-statuses stay owned by it.
+To use a token instead, create an account API token from the **Edit Cloudflare Workers** template
+and add **D1: Edit** and **Queues: Edit** to it. Put it in your shell or in `.env` as
+`CLOUDFLARE_API_TOKEN`; wrangler reads `.env` itself. This is the **deploy token**. It is not
+Kite's setup token (step 7), and Kite never sees it. Whether the template's zone permissions are
+enough to attach the Custom Domain is not verified; `wrangler login` avoids that question.
 
-**What Kite never does:** delete or overwrite DNS records, touch a routing rule it did not create,
-disable Email Routing, or remove Email Sending. Deleting a project removes only the rules Kite
-created for it (if Cloudflare refuses, nothing is deleted and you can try again). The token is never
-logged, returned, stored, or included in an error message. Only the owner can run setup; there is no
-MCP tool, and agents have no path to it.
+Then check everything without changing anything:
 
-**Token permissions.** Create an account API token (Cloudflare dashboard, Manage account › API
-tokens) for the one account, with these permissions. Labels: DOCUMENTED in Cloudflare's API
-reference, or INFERRED (see `docs/cloudflare-notes.md`; none of this has been tried on a real
-account yet):
+```sh
+npm run deploy:check
+```
+
+It validates `.env`, your Node and wrangler versions, and that wrangler is logged in to the account
+in `CLOUDFLARE_ACCOUNT_ID`. Then it prints exactly what `deploy` will do.
+
+### 5. Deploy
+
+```sh
+npm run deploy
+```
+
+In order, stopping at the first failure with the command to retry (re-running `npm run deploy` is
+always safe):
+
+1. **Check.** Runs the step 4 check.
+2. **Config.** Writes `wrangler.local.jsonc` (gitignored) from `wrangler.jsonc` and `.env`: your
+   Worker name, your host as a Custom Domain, workers.dev and preview URLs off, the vars, and the
+   resource names. Re-running it keeps the D1 id wrangler may have written into it. `npm run
+   deploy:config` does this step alone.
+3. **Panel.** Builds the panel into `ui/dist`.
+4. **Queue.** Creates the delivery-events queue if it does not exist. Wrangler does not create a
+   queue that a Worker only consumes.
+5. **Deploy.** Runs `wrangler deploy --config wrangler.local.jsonc`. On the first deploy, wrangler
+   creates the D1 database and the R2 bucket. Later deploys find them by name.
+6. **Migrations.** Runs `wrangler d1 migrations apply DB --remote`. This comes after the deploy
+   because the database exists only once the first deploy creates it.
+7. **Next steps.** Prints the checks below and what to do next.
+
+Wrangler may ask two things. It asks before taking over a DNS record that already exists for your
+host, or a host another Worker uses. It also asks before applying migrations. Wrangler asks only
+when it runs in a terminal. In CI it takes over the DNS record without asking (see
+`docs/cloudflare-notes.md`, "Deploying").
+
+`npm run deploy -- --dry-run` runs the local steps and wrangler's own `deploy --dry-run`, and prints
+the commands that would talk to Cloudflare without running them.
+
+### 6. Check it
+
+A new Custom Domain can take a few minutes to get its certificate.
+
+```sh
+curl -sI https://mail.example.com/          # 302 to <your-team>.cloudflareaccess.com
+curl -sI https://mail.example.com/api/me    # 302 to Access as well
+curl -s -X POST https://mail.example.com/mcp -H 'content-type: application/json' -d '{}'
+                                            # 401 with Kite's JSON error: /mcp wants an agent key
+```
+
+Then open the panel in a browser and sign in.
+
+### 7. Optional: Kite's setup token
+
+With a token, Kite sets up each project's domain in Cloudflare itself (step 8). Without one, the
+panel shows the manual steps. Create an **account API token** (Manage account › API tokens) for
+the one account, with the permissions below. Labels: DOCUMENTED in Cloudflare's API reference, or
+INFERRED. None of this has been tried on a real account yet (`docs/cloudflare-notes.md`).
 
 | Permission (dashboard name) | Level | Used for | Source |
 | --- | --- | --- | --- |
 | Zone: Read | Zone | Find zones, the domain picker | DOCUMENTED |
 | Zone Settings: Edit | Zone | Email Routing status, turning it on | DOCUMENTED |
 | Email Routing Rules: Edit | Zone | Create, read and delete rules; the catch-all | DOCUMENTED |
-| Email Routing Account Rules Read (exact name and level unconfirmed) | Unknown | Listing a zone's rules, to find rules Kite did not create | The API reference names it for the list call, but it is absent from Cloudflare's permissions list: verify in the "Create token" screen. Without it the rules step fails and creates nothing |
+| Email Routing Account Rules Read (exact name and level unconfirmed) | Unknown | Listing a zone's rules | Named in the API reference, absent from the permissions list: look for it in "Create token". Without it the rules step fails and creates nothing |
 | Email Sending: Edit | Account | Onboarding the domain, its DNS status | DOCUMENTED |
 | Queues: Edit | Account | Finding the queue, the event subscription | DOCUMENTED |
 
-Scope the zone permissions to **All zones** of the account so new projects need no token change, or
-to specific zones if you prefer to edit the token per project. No DNS permission is needed: Kite
-never edits DNS records.
+Scope the zone permissions to **All zones** of the account, or to specific zones if you would
+rather edit the token per project. No DNS permission is needed, because Kite never edits DNS
+records. Store the token as a Worker secret:
 
 ```sh
-wrangler secret put CLOUDFLARE_API_TOKEN     # paste the token when asked
+npx wrangler secret put CLOUDFLARE_API_TOKEN --config wrangler.local.jsonc   # paste when asked
 ```
 
-Set `CLOUDFLARE_ACCOUNT_ID` (32 hex characters) as a variable, and `KITE_WORKER_NAME` if the
-Worker is not deployed as `kite` (a Worker cannot read its own name, and rules name it).
-`KITE_EVENTS_QUEUE` defaults to `kite-email-events`, the queue in `wrangler.jsonc`.
+**Blast radius.** Anyone holding this token can change Email Routing and Email Sending on every
+zone it covers and manage the account's queues. Kite never logs it, returns it or stores it in D1.
+Deploys never remove secrets. To revoke it, delete the token in the dashboard. Kite then reports
+setup as failed until you set a new one.
 
-## Panel
+### 8. Add your first project
 
-The web panel lives in `ui/` (React, Vite). `npm run build` builds it into `ui/dist` (run
-`npm --prefix ui install` once first). The Worker serves those files itself through the `ASSETS`
-binding, with `run_worker_first` set, so every request reaches the Worker before any file is served:
+In the panel, add a project and pick its domain. Kite stores it, and with the setup token it runs
+these steps, each reporting done, skipped, failed (with Cloudflare's message) or needs action:
+find the zone, turn Email Routing on, add one routing rule per address that sends to this Worker,
+onboard the domain for Email Sending, and subscribe its delivery events to the queue. Every step
+reads before it writes, so you can run it again. Details are in `docs/reference.md`, "Cloudflare
+setup automation".
 
-- `/api/*` is the API and `/mcp` the agent endpoint; neither ever falls back to the panel.
-- Every other path is the panel: GET and HEAD only (otherwise 405). The Worker verifies the Access
-  token as it does for `/api` and answers a plain 401 page without one. Unknown paths get
-  `index.html`, since the panel routes in the browser.
-- Panel responses carry a strict Content-Security-Policy (see `src/panel.ts` for why each part
-  is there), `X-Frame-Options: DENY`, `nosniff`, `no-referrer` and COOP. `index.html` is `no-cache`;
-  hashed files under `/assets/` are cached as immutable.
+When a step fails, or without a token, do that step by hand for the domain:
 
-## Connect an agent (`/mcp`)
+- **Email Routing:** in the domain's Email Routing settings, turn it on. Then add a routing rule
+  for each address with the action "Send to a Worker" and your Worker (`kite`). Kite changes
+  nothing when the domain already has MX records that are not Cloudflare's.
+- **Email Sending:** Compute › Email Service › Email Sending › **Onboard Domain**, then pick the
+  domain.
+- **Delivery events:** one subscription per sending domain (the zone id is on the domain's
+  overview page):
 
-Agents use MCP over Streamable HTTP at `https://<your-host>/mcp`, outside Cloudflare Access. Create
-an agent on the Agents screen, pick its projects, permissions and sender addresses, and copy the key
-(shown once). Every request carries it:
+  ```sh
+  npx wrangler queues subscription create kite-email-events --source email.sending \
+    --events message.delivered,message.deferred,message.bounced,message.failed,message.rejected,message.complained \
+    --zone-id <ZONE_ID> --domain example.com --config wrangler.local.jsonc
+  ```
 
-```
-Authorization: Bearer <your Kite key>
-```
+Then run the project's DNS check in the panel and send a test message to one of its addresses.
+A message arriving is the only proof that receiving works.
 
-Keep the key in an environment variable, never in a file you commit. With Claude Code, in a
-project's `.mcp.json` (Claude Code expands `${KITE_KEY}` from the environment when it starts):
+### 9. Connect an agent
 
-```json
-{
-  "mcpServers": {
-    "kite": {
-      "type": "http",
-      "url": "https://<your-host>/mcp",
-      "headers": { "Authorization": "Bearer ${KITE_KEY}" }
-    }
-  }
-}
-```
+On the Agents screen, create an agent. Pick its projects, permissions and sender addresses, then
+copy the key, which is shown only once. Agents call `https://mail.example.com/mcp` with
+`Authorization: Bearer <key>`. Keep the key in an environment variable. Setup for Claude Code and
+the tool list are in `docs/reference.md`, "Connect an agent".
 
-or from the command line. Here the shell expands the variable, so the key ends up in your own
-Claude Code settings (not in the project):
+### 10. Update
 
 ```sh
-claude mcp add --transport http kite https://<your-host>/mcp --header "Authorization: Bearer ${KITE_KEY}"
+git pull
+npm install
+npm run deploy
 ```
 
-Tools: `list_projects`, `list_messages`, `get_message`, `list_templates`, `get_template`,
-`save_template`, `delete_template`, `draft_email`, `update_draft`, `discard_draft`, `list_drafts`,
-`send_email`. Every agent sees the same list; what a call may do is decided by the agent's grants,
-and a refused call is a tool error naming the missing permission. Drafts go out only when the owner
-approves them in the panel. Projects are named by id or domain. Transport details and the protocol
-versions served are in `docs/mcp-notes.md`; OAuth for Claude apps is planned (`docs/mcp-oauth.md`).
+`npm run deploy` regenerates `wrangler.local.jsonc`, rebuilds the panel, deploys, and applies any
+new migrations.
 
-## Running locally
+## Local development
 
 Copy `.dev.vars.example` to `.dev.vars` (never committed). To skip Access on your machine, leave
-`ACCESS_TEAM_DOMAIN` and `ACCESS_AUD` empty and set `DEV_OWNER_EMAIL`: requests to `localhost` or
-`127.0.0.1` then act as that owner, and any other host is refused. Then `npm run migrate:local` and
-`npm run dev`. Wrangler refuses to start without `ui/dist`, so `npm run dev` builds the panel first
-when there is no build yet; after panel changes, run `npm run build` again, or run `npm run ui:dev` alongside it for a live
-reload server that sends `/api` to the Worker.
-
-## Running the tests
-
-Requires a current Node.js LTS. The tests run inside the Workers runtime (Miniflare) with
-`@cloudflare/vitest-plugin`. They need no Cloudflare account and touch no remote resources.
+`ACCESS_TEAM_DOMAIN` and `ACCESS_AUD` empty and set `DEV_OWNER_EMAIL`. Requests to `localhost` or
+`127.0.0.1` then act as that owner, and any other host is refused. Then run:
 
 ```sh
-npm install            # add --legacy-peer-deps if npm reports a peer dependency conflict
-npm test               # vitest; every test file starts from a fresh D1 with migrations applied
-npm run typecheck      # tsc --noEmit
+npm run migrate:local
+npm run dev            # builds the panel first if there is no build yet
+npm run ui:dev         # optional: live-reloading panel that sends /api to the Worker
 ```
 
-For `wrangler dev`, copy `.dev.vars.example` to `.dev.vars` and fill it in. `wrangler.jsonc`
-carries a placeholder D1 database id; the real one is supplied at deploy time.
+`wrangler.jsonc` is the shared template. It has a placeholder D1 id and nothing account-specific.
+Never deploy it directly; deploy `wrangler.local.jsonc`.
+
+## Tests
+
+The backend tests run inside the Workers runtime (Miniflare) with `@cloudflare/vitest-plugin`.
+The deploy script's tests are plain `node:test`, with a fake command runner. None of them needs a
+Cloudflare account or touches remote resources.
+
+```sh
+npm test               # Vitest (backend), then node --test scripts/deploy.test.mjs
+npm run typecheck      # tsc --noEmit
+npm run ui:test        # panel tests (jsdom)
+npm run ui:typecheck
+npm run ui:build
+```
 
 ## Layout
 
 | Path | Contents |
 | --- | --- |
-| `wrangler.jsonc` | Worker config: D1 `DB`, R2 `MAIL`, `send_email` `EMAIL`, the panel's assets `ASSETS` |
+| `wrangler.jsonc` | Worker config template: D1 `DB`, R2 `MAIL`, `send_email` `EMAIL`, the panel's assets `ASSETS`, the events queue |
+| `.env.example` | Deploy settings; copy to `.env` |
+| `scripts/deploy.mjs` | `deploy:check`, `deploy:config`, `deploy` |
 | `migrations/` | D1 schema |
-| `src/index.ts` | Worker entry point and routing |
-| `src/panel.ts` | Serves the built panel behind Access, with its security headers |
-| `src/env.ts` | Bindings and variables |
-| `src/auth/` | Access JWT verification (`access.ts`), the `Actor` and permission checks (`actor.ts`), agent keys (`keys.ts`), the bearer credential on `/mcp` (`bearer.ts`) |
-| `src/api/` | The panel's HTTP API (`app.ts`, Hono) and its request/response types (`types.ts`) |
-| `src/mcp/` | The `/mcp` endpoint (`endpoint.ts`: method, Origin and key checks) and the MCP tools (`tools.ts`, thin over services) |
-| `src/email/` | Inbound handler (`inbound.ts`) and the one place that sends (`mailer.ts`) |
-| `src/services/` | All logic and permission checks: projects and addresses, templates, agents, messages, sending, delivery events; D1 helpers in `db.ts` |
-| `src/lib/` | Small shared helpers: ids, errors, address and HTML utilities |
-| `test/` | Vitest tests and helpers; `apply-migrations.ts` loads the schema before each file; `api-helpers.ts` signs Access tokens with a key generated per run; `fixtures/panel` stands in for `ui/dist` |
+| `src/` | The Worker: `index.ts` entry, `auth/`, `api/` (panel HTTP API), `mcp/`, `email/`, `services/` (all logic and permission checks), `lib/` |
+| `ui/` | The panel: React, TypeScript, Vite |
+| `test/` | Backend tests |
+| `docs/reference.md` | Architecture, HTTP API, DNS check, setup automation, panel serving, MCP |
+| `docs/cloudflare-notes.md` | Cloudflare behaviour Kite relies on, with sources and what is unverified |
+| `docs/mcp-notes.md`, `docs/mcp-oauth.md` | MCP transport notes; the planned OAuth flow |
+
+## Security notes
+
+- **Behind Access:** the panel, every static file and `/api/*`. The Worker also verifies the Access
+  token itself (`src/auth/access.ts`). A request that gets past Access without a valid token still
+  gets a 401.
+- **Not behind Access:** `/mcp`, which needs a Kite agent key. Keys are stored only as SHA-256
+  hashes, scoped per project and sender address, and can be revoked. Inbound mail reaches the
+  Worker through Email Routing, not HTTP.
+- **workers.dev and preview URLs are off.** Access guards only your host, so the generated config
+  turns both off.
+- **Message HTML is hostile.** It is rendered only in a sandboxed iframe without scripts or same
+  origin, under the panel's Content-Security-Policy, and never inserted into the panel's DOM.
+- **Tokens.** The deploy token (or your `wrangler login`) can deploy Workers and change D1, R2 and
+  Queues in the account; keep it out of the repository. Kite's setup token is a Worker secret; see
+  step 7 for what it can do. Never put either in a committed file.
+- **`DEV_OWNER_EMAIL`** works only for `localhost` requests, and `npm run deploy` never sets it.
+
+## Known gaps
+
+- Never run on a real Cloudflare account. Email Sending is in beta.
+- OAuth approval for Claude apps is designed (`docs/mcp-oauth.md`) but not built. Agents use keys.
+- Not built yet: unread and replied state, sending and downloading attachments, Cc and Bcc,
+  forwarding.
+
+## First deploy: things not yet verified
+
+Drawn from `docs/cloudflare-notes.md`, most likely to fail first:
+
+1. The Custom Domain attaches and gets its certificate. A host with an existing CNAME record is
+   refused.
+2. A deploy token (template plus D1 and Queues) is enough. If not, use `wrangler login`.
+3. The queue step reads "does not exist" from `wrangler queues info` to decide to create the queue.
+4. Wrangler creates the D1 database and R2 bucket with your names, finds them by name on re-runs,
+   and applies migrations with no database id in the config.
+5. With the `/mcp` public path override, `POST /mcp` reaches Kite while `/` and `/api/me` go to
+   Access. A deep link opened in a fresh browser reaches the Worker, never the bare panel.
+6. Setup automation: the event subscription with source `email.sending` (the least certain call),
+   turning Email Routing on, the routing-rule list permission, the Worker rule action, and the
+   catch-all.
+7. Email: what `send()` returns as `messageId`, and whether delivery events arrive for ordinary
+   recipients or only verified addresses.
+8. Whether a Worker can call `api.cloudflare.com` at all, for setup automation.
+
+## Licence
+
+MIT. See `LICENSE`.

@@ -6,6 +6,7 @@ dist/
 !.dev.vars.example
 .env
 .env.*
+!.env.example
 wrangler.local.jsonc
 *.log
 .DS_Store

@@ -45,7 +45,7 @@ export function EnableAutomationNote() {
   return (
     <p className="muted small measure">
       Kite can do these steps itself: store a Cloudflare API token as the Worker secret <span className="mono">CLOUDFLARE_API_TOKEN</span>{" "}
-      and set <span className="mono">CLOUDFLARE_ACCOUNT_ID</span> (see the README, “Cloudflare setup automation”).
+      and set <span className="mono">CLOUDFLARE_ACCOUNT_ID</span> (see the README, step 7, “Kite’s setup token”).
     </p>
   );
 }

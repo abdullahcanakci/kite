@@ -41,7 +41,7 @@ anyone, human or agent, changing it.
 - Commit real domains, email addresses, account, zone or database ids, Access team names or
   audience tags, keys, or absolute local paths. Use `*.example` and placeholders. Tests generate
   their own keys.
-- Commit `.dev.vars` or a Wrangler config that has real ids written into it.
+- Commit `.dev.vars`, `.env`, `wrangler.local.jsonc` or any Wrangler config that has real ids written into it.
 - Add a dependency without a reason stated in the change. The dependency list is meant to stay
   short enough to audit.
 - Weaken a test to make it pass. Fix the code, or say plainly why the test was wrong.
@@ -61,6 +61,7 @@ src/
   lib/             small pure helpers
 ui/                the panel: React + TypeScript + Vite, built to static files the Worker serves
 test/              Vitest, running inside the Workers runtime
+scripts/           deploy tooling (plain Node, no dependencies), tested with node:test
 docs/              notes for developers
 ```
 

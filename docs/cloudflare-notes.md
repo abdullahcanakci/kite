@@ -212,11 +212,177 @@ D1 writes that change nothing. The API allows 1200 requests per 5 minutes per to
 - D1 refuses a `LIKE` pattern past a small length ("LIKE or GLOB pattern too complex", seen with a
   300-character pattern on 2026-12-20). Text search uses `instr(lower(col), lower(?))` instead.
 
-## Keeping ids out of this repository
+## Deploying (`scripts/deploy.mjs`)
 
-- `account_id` can come from `CLOUDFLARE_ACCOUNT_ID`.
-- D1 `database_id`: Wrangler's automatic provisioning lets a binding omit the id, but on deploy it
-  creates the resource and writes the id back into the config file. Do not commit that change.
+Researched on 2026-12-20 for `npm run deploy`, against developers.cloudflare.com (the `index.md`
+form of each page: workers/wrangler/configuration, workers/configuration/routing/custom-domains,
+workers/wrangler/system-environment-variables, workers/configuration/cloudflare-access,
+cloudflare-one/access-controls/applications/http-apps/self-hosted-public-app, queues/platform/pricing,
+email-service, email-service/platform/pricing, email-service/get-started/send-emails,
+workers/ci-cd/external-cicd/github-actions, fundamentals/api/reference/template), the installed
+wrangler 4.176.0's `--help`, and its bundled source (`node_modules/wrangler/wrangler-dist/cli.js`).
+Nothing here has run against a real account. Labels: **DOCUMENTED** (Cloudflare docs or `--help`),
+**SOURCE** (wrangler 4.176.0's code, which can change in any release), **SEEN LOCALLY** (run here,
+without an account), **INFERRED** (our reading).
+
+### Config file
+
+- `routes: [{ pattern: "mail.example.com", custom_domain: true }]` makes the host a Custom Domain:
+  Cloudflare creates the DNS record and a certificate, and the Worker is the origin. Needs an
+  active zone in the account; the pattern is a bare host (no path, no wildcard: "Custom Domains do
+  not support wildcard DNS records"); "You cannot create a Custom Domain on a hostname with an
+  existing CNAME DNS record". DOCUMENTED.
+- On deploy wrangler asks before taking over a host that already has a DNS record or belongs to
+  another Worker, **but only when stdout is a terminal**; otherwise it sets
+  `override_existing_dns_record` and `override_existing_origin` and takes it over silently. The
+  changeset is sent with `replace_state=true`, so Custom Domains not in the config are removed from
+  this Worker. SOURCE (`publishCustomDomains`). The deploy script therefore runs wrangler with the
+  terminal attached.
+- `workers_dev` defaults to `false` when the config has `routes`, else `true`. `preview_urls`: "If
+  omitted, Wrangler does not change an existing setting." DOCUMENTED. Each deploy POSTs both
+  values to the Worker's subdomain endpoint, so `false` turns off a workers.dev route that was on.
+  SOURCE (`subdomainDeploy`). Kite sets both to `false` in the template and the generated config:
+  the Access application guards the custom host only, not workers.dev or preview URLs (INFERRED from
+  the Access docs, which protect a hostname or path).
+- `vars`: "If you change your environment variables in the Cloudflare dashboard, Wrangler will
+  override them the next time you deploy", unless `keep_vars = true`; `--keep-vars` says "secrets
+  are never deleted by deployments". DOCUMENTED. Kite keeps the default (`keep_vars` unset): the
+  generated config is the source of truth for vars, and the setup token is a secret, so a deploy
+  never removes it. A var and a secret cannot share a name (INFERRED): set `ACCESS_*` only as vars.
+- Paths: `assets.directory` "must be a path relative to your Wrangler configuration file";
+  `migrations_pattern` is relative to the config file. DOCUMENTED. The docs do not say it for `main`
+  or `migrations_dir`. SEEN LOCALLY (wrangler 4.176.0): with the config copied into a subfolder,
+  `deploy --dry-run` looked for `main` and `assets.directory`, and `d1 migrations list --local` for
+  `migrations_dir`, under that subfolder; all three resolve relative to the config file. The
+  generated `wrangler.local.jsonc` sits next to `wrangler.jsonc`, so the template's paths work
+  unchanged (`deploy --dry-run --config wrangler.local.jsonc` read `ui/dist` and bundled
+  `src/index.ts`).
+- `--config <file>` (`-c`) selects the config file for every command, including `d1 migrations
+  apply`, `queues` and `secret put`. DOCUMENTED (`--help`).
+- The top-level `addresses` key lets wrangler manage Email Routing rules for the Worker on each
+  deploy. DOCUMENTED. Kite does not use it (it creates rules through the API, per address); with
+  the key absent wrangler does nothing to Email Routing. SOURCE (`applyEmailRoutingAddresses`
+  returns when `addresses` is undefined).
+
+### Automatic provisioning
+
+- DOCUMENTED: bindings without ids are created on deploy, "for the following resources: KV, R2, D1,
+  ... and Queues", named after the Worker unless a name is given, and "their IDs will be written back
+  to your configuration file". On by default in 4.176.0 (`--experimental-provision`, hidden, default
+  `true`; SOURCE).
+- **D1 with `database_name` and no `database_id`**: wrangler looks the name up and uses an existing
+  database of that name; only if there is none does it create one with that name. A config with any
+  `database_id` set skips provisioning. SOURCE (`D1Handler.isConnectedToExistingResource`,
+  `isFullySpecified`). So the generated config drops the template's placeholder id, and a re-run
+  finds the same database by name even if the id was never written back.
+- **R2 with `bucket_name`**: uses the bucket if it exists, else creates it. SOURCE.
+- **Write-back** happens only when wrangler is interactive and not in CI, and only in a run that
+  provisioned something. SOURCE (`provisionBindings`). The script keeps a written-back D1 id when it
+  regenerates the file, but does not depend on it.
+- **Queues: only producers are provisioned** (`config.queues.producers`). Kite only consumes; a
+  consumer whose queue does not exist makes the deploy fail with `Queue "<name>" does not exist. To
+  create it, run: ...`. SOURCE (`ensureQueuesExistByConfig`). The docs' "Queues" is narrower than it
+  reads. Hence the script's own step: `wrangler queues info <name>` (fails with that same "does not
+  exist" message when missing; SOURCE, `getQueue`), then `wrangler queues create <name>`.
+- `wrangler d1 migrations apply DB --remote` needs only the binding or name in the config: with no
+  `database_id` it looks the database up by `database_name`. SOURCE (`getDatabaseByNameOrBinding`).
+  It asks for confirmation, skipped when non-interactive; declining returns exit code 0 without
+  applying. SOURCE. A failed migration is rolled back. DOCUMENTED (`--help`).
+
+**Order: deploy, then migrate.** On a first deploy the database does not exist until the deploy
+provisions it, so migrations cannot run first. Cost: for a few seconds the new Worker can run
+against the old schema (or, on the first deploy, none); on a first deploy nothing routes mail or
+traffic to it yet, and on an update the migrations are applied right after. If the migrate step
+fails, re-run it alone (`npx wrangler d1 migrations apply DB --remote --config
+wrangler.local.jsonc`) or the whole `npm run deploy`. INFERRED trade-off, our choice.
+
+### Authentication
+
+- Wrangler authenticates with `wrangler login` (OAuth in a browser; its default scopes include
+  `workers_scripts:write`, `workers_routes:write`, `d1:write`, `queues:write`, `zone:read`,
+  `ssl_certs:write`; SOURCE) or with `CLOUDFLARE_API_TOKEN` (+ `CLOUDFLARE_ACCOUNT_ID`) from the
+  environment. DOCUMENTED.
+- **Wrangler reads `.env` itself**: "Create an `.env` file in your project directory ... This is the
+  recommended way to set these variables". DOCUMENTED. Before every command it loads `.env` and
+  `.env.local` from the current directory into its own environment; values already in the shell
+  win. SOURCE. So `CLOUDFLARE_ACCOUNT_ID` in Kite's `.env` reaches every wrangler command, and so would
+  a `CLOUDFLARE_API_TOKEN` written there.
+- **`wrangler dev` also loads `.env` into the local Worker** when there is no `.dev.vars`
+  ("During local development, the values in `.env` files are also loaded into the `env` object",
+  DOCUMENTED), unless `CLOUDFLARE_LOAD_DEV_VARS_FROM_DOT_ENV` is `false` (SOURCE). SEEN LOCALLY:
+  without that line `wrangler dev` listed `KITE_HOSTNAME`, `ACCESS_*` and `CLOUDFLARE_ACCOUNT_ID`
+  from `.env` as local secrets; with `CLOUDFLARE_LOAD_DEV_VARS_FROM_DOT_ENV=false` in `.env` itself it
+  listed none. `.env.example` carries the line, `deploy:check` warns without it, and
+  `vitest.config.ts` sets it in `process.env`, because `@cloudflare/vitest-plugin` loaded `.env` into
+  the test Worker too (SEEN LOCALLY: a setup test failed with a `.env` present) and does not read the
+  line from the file.
+- `wrangler whoami --json` "Exits with a non-zero status if not authenticated" (DOCUMENTED,
+  `--help`); prints only `{ loggedIn, authType, email, accounts: [{ id, name }], ... }`, with the
+  banner off for `--json` (SOURCE). Never run here (it would contact Cloudflare); the check's
+  logged-in, not-logged-in, wrong-account and unreadable-output paths are covered by tests with a
+  fake runner.
+- **Two different tokens.** The *deploy token* is wrangler's (`CLOUDFLARE_API_TOKEN` in your shell
+  or `.env`, or none with `wrangler login`). *Kite's setup token* is a Worker secret named
+  `CLOUDFLARE_API_TOKEN`, set with `wrangler secret put`, that the running Worker uses for domain
+  setup ("Setup automation" above). Same name, different places and permissions; never reuse one as
+  the other. The deploy token is never put in the generated config.
+- Deploy token permissions. The "Edit Cloudflare Workers" template is Workers Routes Write (zone),
+  Workers Scripts Write, Workers KV Storage Write, Workers Tail Read, Workers R2 Storage Write,
+  Account Settings Read (account), User Details Read, User Memberships Read (user). DOCUMENTED. It has
+  no D1 or Queues permission, so add **D1: Edit** and **Queues: Edit** (INFERRED from the resources
+  Kite uses). Whether the template's zone permissions are enough to create a Custom Domain (DNS
+  record, certificate) is not documented: to verify. A 403 while checking resources only makes
+  wrangler skip provisioning with a warning, and the deploy fails later (SOURCE). `wrangler login`
+  avoids all of this and is what the README recommends.
+
+### Plans and products
+
+- Email Routing and Email Sending are on Workers Free and Paid; "On the Workers Free plan, Email
+  Sending sends only to verified destination addresses in your account. Sending to any other
+  recipient requires the Workers Paid plan." Paid includes 3,000 emails a month, then $0.35 per
+  1,000. Email Sending is in beta. DOCUMENTED. "You must be using Cloudflare DNS to use Email
+  Service." DOCUMENTED.
+- Queues are on Workers Free (10,000 operations a day, 24 h retention) and Paid. DOCUMENTED.
+- Workers Free allows 50 subrequests per request (Paid 10,000), which limits setup automation
+  ("Setup automation" above). DOCUMENTED.
+- So Kite runs on Workers Free for receiving and for sending to your own verified addresses;
+  sending to anyone else needs Workers Paid. INFERRED from the above.
+- The `send_email` binding needs nothing at deploy time; a sender's domain must be onboarded for
+  Email Sending before a send succeeds. DOCUMENTED (get-started: onboard the domain, then add the
+  binding). No account-level switch is documented besides onboarding a domain. The `email()` handler
+  needs nothing at deploy time either: a routing rule on a zone with Email Routing on is what sends
+  mail to it (INFERRED from the Email Workers docs and "Setup automation" above).
+
+### Cloudflare Access
+
+- A self-hosted application for the host, with an Allow policy, protects it. To leave `/mcp` open,
+  current dashboards have **Public path overrides** on the application's Destinations: "Use a
+  public path override to make a path such as `/health` public without creating a second Access
+  application with a Bypass policy." "A pattern does not include an implicit wildcard." Matching
+  requests "skip Access authentication and all Access policy checks". DOCUMENTED. The older way, a
+  second application for `<host>/mcp` with a Bypass policy for Everyone, is also documented.
+- AUD tag: Zero Trust › Access controls › Applications › Edit › Additional settings › "Application
+  Audience (AUD) Tag". "The AUD tag will never change unless you delete or recreate the Access
+  application." DOCUMENTED.
+- Workers also have Worker-level Access ("Protect one Worker", across all its hosts). DOCUMENTED.
+  Kite's docs use the host-based application, which is what the Worker verifies against.
+
+### To verify on the first deploy
+
+In rough order of likelihood to fail:
+
+1. The Custom Domain attaches and gets a certificate (a few minutes); a host with an existing
+   CNAME is refused.
+2. A deploy token from the "Edit Cloudflare Workers" template plus D1 and Queues can provision and
+   attach the Custom Domain (or use `wrangler login`).
+3. `wrangler queues info` reports a missing queue with "does not exist", which the script matches
+   to decide to create it.
+4. Provisioning creates the D1 database and R2 bucket with the configured names, and re-runs find
+   them by name.
+5. `d1 migrations apply DB --remote` works by name with no `database_id` in the config.
+6. With `/mcp` as a public path override, `POST /mcp` reaches the Worker (401 JSON from Kite) while
+   `/` and `/api/me` redirect to Access.
+7. Then the lists under "Setup automation" and "Static assets" in this file.
 
 ## Static assets (the panel)
 

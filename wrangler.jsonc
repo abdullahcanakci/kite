@@ -4,6 +4,15 @@
   "main": "src/index.ts",
   "compatibility_date": "2026-12-15",
 
+  // This file is the template for local development, the tests and deploys. It holds nothing
+  // account-specific. `npm run deploy:config` writes wrangler.local.jsonc (gitignored) from it and
+  // .env, with the Worker name, the Custom Domain, the vars and the resource names; deploy with
+  // that file, never with this one (README, "Deploy your own").
+  // Off here too, so a deploy of this file by mistake opens no workers.dev or preview URL, which
+  // Cloudflare Access does not guard (wrangler dev ignores both).
+  "workers_dev": false,
+  "preview_urls": false,
+
   // The panel, built by `npm run build` into ui/dist. The Worker runs first for every request, so no
   // file is served without its Access check (src/panel.ts); unknown paths get index.html (the panel
   // routes in the browser). See docs/cloudflare-notes.md.
@@ -14,11 +23,12 @@
     "run_worker_first": true
   },
 
-  // Vars, set with `wrangler secret put` or in .dev.vars for local runs (see .dev.vars.example):
+  // Vars. Deploys get them from .env through wrangler.local.jsonc; local runs from .dev.vars
+  // (see .dev.vars.example):
   //   ACCESS_TEAM_DOMAIN  Cloudflare Access team domain, e.g. your-team.cloudflareaccess.com
   //   ACCESS_AUD          Audience (AUD) tag of the Access application that protects the panel
-  // Optional, for Cloudflare setup automation (README, "Cloudflare setup automation"):
-  //   CLOUDFLARE_API_TOKEN   secret: `wrangler secret put CLOUDFLARE_API_TOKEN`
+  // Optional, for Cloudflare setup automation (docs/reference.md, "Cloudflare setup automation"):
+  //   CLOUDFLARE_API_TOKEN   secret: `wrangler secret put CLOUDFLARE_API_TOKEN --config wrangler.local.jsonc`
   //   CLOUDFLARE_ACCOUNT_ID  the account the project zones are in
   //   KITE_WORKER_NAME       this Worker's name, which routing rules point at (default "kite")
   //   KITE_EVENTS_QUEUE      the delivery events queue (default "kite-email-events")
@@ -29,7 +39,8 @@
     {
       "binding": "DB",
       "database_name": "kite",
-      // Placeholder. The real database id is supplied at deploy time and is not kept in this repo.
+      // Placeholder for local runs. The deploy config drops it: wrangler then finds the database
+      // by name, or creates it on the first deploy. Real ids stay out of this repository.
       "database_id": "00000000-0000-0000-0000-000000000000",
       "migrations_dir": "migrations"
     }

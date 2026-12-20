@@ -7,6 +7,10 @@ const migrationsDir = decodeURIComponent(new URL("./migrations", import.meta.url
 // The rest of wrangler.jsonc's `assets` (binding, single-page-application, run_worker_first) still applies.
 const panelFixtureDir = decodeURIComponent(new URL("./test/fixtures/panel", import.meta.url).pathname);
 
+// Without a .dev.vars file the plugin loads .env as Worker variables, and .env holds the deploy
+// settings (README, "Deploy your own"). Tests must not depend on whether a deployer has one.
+process.env.CLOUDFLARE_LOAD_DEV_VARS_FROM_DOT_ENV = "false";
+
 export default defineConfig(async () => {
   const migrations = await readD1Migrations(migrationsDir);
   // The Worker-first routing is done by Cloudflare's asset router, which tests that call the Worker
@@ -26,7 +30,8 @@ export default defineConfig(async () => {
     test: {
       setupFiles: ["./test/apply-migrations.ts"],
       // The panel (ui/) has its own Vitest setup in jsdom; keep it out of the Workers runtime.
-      exclude: [...configDefaults.exclude, "ui/**"],
+      // scripts/ are plain Node (the deploy tooling), tested with node:test, not in workerd.
+      exclude: [...configDefaults.exclude, "ui/**", "scripts/**"],
     },
   };
 });
