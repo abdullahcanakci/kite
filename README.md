@@ -4,9 +4,10 @@ A small self-hosted email hub that runs as one Cloudflare Worker. It receives ma
 projects (one domain each), sends mail from them, keeps per-project templates, and gives its owner a
 web panel and AI agents the same operations over MCP.
 
-**Status:** the backend, the panel and the deploy tooling are built and tested locally. Kite has
-**not yet been run on a real Cloudflare account**. Your deploy may be the first, so read "First
-deploy: things not yet verified" below before you start.
+**Status:** deployed and in use. The first deployment (December 2026, by the author, following
+this README) is running on a real Cloudflare account: the panel behind Cloudflare Access, sending,
+the setup automation with an API token, and agents over MCP all work there. A few paths have not
+been exercised on a real account yet; they are listed under "Not yet confirmed on a real account".
 
 ## Requirements
 
@@ -277,24 +278,21 @@ npm run ui:build
 - Not built yet: unread and replied state, sending and downloading attachments, Cc and Bcc,
   forwarding.
 
-## First deploy: things not yet verified
+## Not yet confirmed on a real account
 
-Drawn from `docs/cloudflare-notes.md`, most likely to fail first:
+The deploy command, the Custom Domain, Access with the `/mcp` public path, sending, the setup
+automation and MCP have run on a real account. These have not been confirmed there, and
+`docs/cloudflare-notes.md` has the detail:
 
-1. The Custom Domain attaches and gets its certificate. A host with an existing CNAME record is
-   refused. workers.dev and preview addresses end up off.
-2. A deploy token (template plus D1 and Queues) is enough. If not, use `wrangler login`.
-3. The queue step reads "does not exist" from `wrangler queues info` to decide to create the queue.
-4. Wrangler creates the D1 database and R2 bucket with your names, finds them by name on re-runs,
-   and applies migrations with no database id in the config.
-5. With the `/mcp` public path override, `POST /mcp` reaches Kite while `/` and `/api/me` go to
-   Access. A deep link opened in a fresh browser reaches the Worker, never the bare panel.
-6. Setup automation: the event subscription with source `email.sending` (the least certain call),
-   turning Email Routing on, the routing-rule list permission, the Worker rule action, and the
-   catch-all.
-7. Email: what `send()` returns as `messageId`, and whether delivery events arrive for ordinary
-   recipients or only verified addresses.
-8. Whether a Worker can call `api.cloudflare.com` at all, for setup automation.
+1. Deploying with an API token instead of `wrangler login` (the template plus D1 and Queues is an
+   inference).
+2. The catch-all routing rule, and adopting a domain that was already onboarded by hand.
+3. Delivery events: whether they arrive for every recipient, and whether the id `send()` returns
+   matches the id in the event (Kite falls back to matching sender, recipient and subject).
+4. A send that Cloudflare refuses, and a message left in "sending": covered by tests only.
+5. Browsers other than Chromium for rendering message HTML in the sandboxed frame.
+
+If something here fails for you, the step reports its own error and the manual alternative.
 
 ## Licence
 

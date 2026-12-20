@@ -319,11 +319,6 @@
   background: var(--c-surface);
 }
 
-.split-templates .split-list {
-  flex-basis: 280px;
-  min-width: 240px;
-}
-
 .split-detail {
   display: flex;
   flex: 1;
