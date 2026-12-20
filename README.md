@@ -277,16 +277,6 @@ npm run ui:build
 - Not built yet: unread and replied state, sending and downloading attachments, Cc and Bcc,
   forwarding.
 
-## Not yet confirmed on a real account
-
-The first deployment has confirmed the deploy command with `wrangler login`, the Custom Domain,
-Access with the `/mcp` public path, receiving and sending, delivery events, refused and stuck
-sends, the setup automation including the catch-all rule, message rendering across browsers, and
-MCP. One path has not been tried there:
-
-- Deploying with an API token instead of `wrangler login`. The permissions listed in step 4 (the
-  template plus D1 and Queues) are an inference. If the token is refused, use `wrangler login`.
-
 ## Licence
 
 MIT. See `LICENSE`.
