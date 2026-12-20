@@ -5,7 +5,9 @@
  * stack is what most people will see until self-hosting the fonts is decided.
  */
 :root {
-  /* Colour */
+  /* Colour. The accent is the logo's orange (#fb7133) darkened until white text on it passes
+     WCAG AA (5.2:1); the logo itself keeps the brighter orange. Danger is a red, so it cannot be
+     mistaken for the accent. */
   --c-ink: #16181d;
   --c-muted: #5b6068;
   --c-bg: #f4f5f2;
@@ -14,14 +16,14 @@
   --c-line: #dcdfd8;
   --c-line-soft: #e3e5df;
   --c-control-border: #c3c7bf;
-  --c-accent: #1f4fd8;
-  --c-accent-strong: #163a9e;
-  --c-accent-tint: #e4e9f8;
-  --c-selected: #eef2fc;
-  --c-danger: #8a3a0a;
+  --c-accent: #c2410c;
+  --c-accent-strong: #9a3412;
+  --c-accent-tint: #ffe8dc;
+  --c-selected: #fff3ec;
+  --c-danger: #b42318;
   --c-on-dark: #ffffff;
   --c-scrim: rgba(22, 24, 29, 0.55);
-  --c-focus: #1f4fd8;
+  --c-focus: #c2410c;
 
   /* Type */
   --font-ui: "Inter", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
