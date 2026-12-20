@@ -1,0 +1,346 @@
+import { keepPreviousData, useInfiniteQuery, useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
+import { api, ApiRequestError } from "./client";
+import type {
+  ComposeRequest,
+  CreateAddressRequest,
+  CreateAgentRequest,
+  CreateProjectRequest,
+  CreateTemplateRequest,
+  MessageListQuery,
+  ProjectDetail,
+  RenderTemplateRequest,
+  ResolveRequest,
+  TemplatePreviewRequest,
+  UpdateAddressRequest,
+  UpdateAgentRequest,
+  UpdateDraftRequest,
+  UpdateProjectRequest,
+  UpdateTemplateRequest,
+} from "./types";
+
+/** Query keys in one place, so mutations invalidate exactly what they change. */
+export const keys = {
+  me: ["me"] as const,
+  projects: ["projects"] as const,
+  project: (id: string) => ["projects", id] as const,
+  templates: ["templates"] as const,
+  template: (projectId: string, id: string) => ["templates", projectId, id] as const,
+  render: (projectId: string, id: string, variables: Record<string, string>, updatedAt: string) =>
+    ["render", projectId, id, variables, updatedAt] as const,
+  messages: ["messages"] as const,
+  messageList: (filter: MessageListQuery) => ["messages", "list", filter] as const,
+  messagePages: (filter: Omit<MessageListQuery, "cursor">) => ["messages", "pages", filter] as const,
+  message: (id: string) => ["messages", "one", id] as const,
+  counts: ["messages", "counts"] as const,
+  preview: (body: TemplatePreviewRequest) => ["preview", body] as const,
+  agents: ["agents"] as const,
+  bounced: (projectId: string) => ["bounced", projectId] as const,
+};
+
+/** Retry network blips, never a 4xx: those will not change by asking again. */
+export function shouldRetry(failureCount: number, error: unknown): boolean {
+  if (error instanceof ApiRequestError && error.status >= 400 && error.status < 500) return false;
+  return failureCount < 2;
+}
+
+// ---- Me
+
+export const useMe = () => useQuery({ queryKey: keys.me, queryFn: api.me, staleTime: 5 * 60_000 });
+
+// ---- Projects
+
+export const useProjects = () => useQuery({ queryKey: keys.projects, queryFn: async () => (await api.listProjects()).projects });
+
+export const useProject = (id: string | undefined) =>
+  useQuery({ queryKey: keys.project(id ?? ""), queryFn: async () => (await api.getProject(id!)).project, enabled: !!id });
+
+export function useCreateProject() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: async (body: CreateProjectRequest) => (await api.createProject(body)).project,
+    onSuccess: () => client.invalidateQueries({ queryKey: keys.projects }),
+  });
+}
+
+export function useUpdateProject(id: string) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: async (body: UpdateProjectRequest) => (await api.updateProject(id, body)).project,
+    onSuccess: () => client.invalidateQueries({ queryKey: keys.projects }),
+  });
+}
+
+export function useDeleteProject() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) => api.deleteProject(id),
+    onSuccess: (_result, id) => {
+      client.removeQueries({ queryKey: keys.project(id) });
+      return Promise.all([
+        client.invalidateQueries({ queryKey: keys.projects }),
+        client.invalidateQueries({ queryKey: keys.templates }),
+        client.invalidateQueries({ queryKey: keys.messages }),
+      ]);
+    },
+  });
+}
+
+// ---- Addresses (always reloads the project they belong to)
+
+export function useCreateAddress(projectId: string) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: async (body: CreateAddressRequest) => (await api.createAddress(projectId, body)).address,
+    onSuccess: () => client.invalidateQueries({ queryKey: keys.project(projectId) }),
+  });
+}
+
+export function useUpdateAddress(projectId: string) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: async ({ id, body }: { id: string; body: UpdateAddressRequest }) => (await api.updateAddress(id, body)).address,
+    onSuccess: () => client.invalidateQueries({ queryKey: keys.project(projectId) }),
+  });
+}
+
+export function useDeleteAddress(projectId: string) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) => api.deleteAddress(id),
+    onSuccess: () => client.invalidateQueries({ queryKey: keys.project(projectId) }),
+  });
+}
+
+// ---- Templates
+
+export const useTemplates = () => useQuery({ queryKey: keys.templates, queryFn: async () => (await api.listTemplates()).templates });
+
+export const useTemplate = (projectId: string | undefined, id: string | undefined) =>
+  useQuery({
+    queryKey: keys.template(projectId ?? "", id ?? ""),
+    queryFn: async () => (await api.getTemplate(projectId!, id!)).template,
+    enabled: !!projectId && !!id,
+  });
+
+export function useCreateTemplate() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: async ({ projectId, body }: { projectId: string; body: CreateTemplateRequest }) =>
+      (await api.createTemplate(projectId, body)).template,
+    onSuccess: () => client.invalidateQueries({ queryKey: keys.templates }),
+  });
+}
+
+export function useUpdateTemplate(projectId: string, id: string) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: async (body: UpdateTemplateRequest) => (await api.updateTemplate(projectId, id, body)).template,
+    onSuccess: (template) => {
+      client.setQueryData(keys.template(projectId, id), template);
+      return client.invalidateQueries({ queryKey: keys.templates, exact: true });
+    },
+  });
+}
+
+export function useDeleteTemplate() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: ({ projectId, id }: { projectId: string; id: string }) => api.deleteTemplate(projectId, id),
+    onSuccess: (_result, { projectId, id }) => {
+      client.removeQueries({ queryKey: keys.template(projectId, id) });
+      return client.invalidateQueries({ queryKey: keys.templates, exact: true });
+    },
+  });
+}
+
+/**
+ * The saved template rendered with these sample values. `updatedAt` is part of the key so a save
+ * re-renders. The endpoint renders the stored template only, never unsaved edits.
+ */
+export const useRenderedTemplate = (projectId: string, id: string | undefined, variables: Record<string, string>, updatedAt: string) =>
+  useQuery({
+    queryKey: keys.render(projectId, id ?? "", variables, updatedAt),
+    queryFn: async () => {
+      const body: RenderTemplateRequest = { variables, use_samples: true };
+      return (await api.renderTemplate(projectId, id!, body)).rendered;
+    },
+    enabled: !!id,
+    placeholderData: keepPreviousData,
+  });
+
+/**
+ * Unsaved template content rendered by the API, for the editor's live preview. Pass a debounced
+ * body; `null` while there is nothing to render.
+ */
+export const useTemplatePreview = (body: TemplatePreviewRequest | null) =>
+  useQuery({
+    queryKey: keys.preview(body ?? { project_id: "", subject: "" }),
+    queryFn: async () => (await api.previewTemplate(body!)).rendered,
+    enabled: body !== null,
+    placeholderData: keepPreviousData,
+    staleTime: 60_000,
+  });
+
+// ---- Messages
+
+export const useMessages = (filter: MessageListQuery, options: { refetchInterval?: number; enabled?: boolean } = {}) =>
+  useQuery({
+    queryKey: keys.messageList(filter),
+    queryFn: () => api.listMessages(filter),
+    refetchInterval: options.refetchInterval,
+    enabled: options.enabled ?? true,
+  });
+
+/** A message list a page at a time, newest first; `fetchNextPage` follows `next_cursor`. */
+export const useMessagePages = (filter: Omit<MessageListQuery, "cursor">) =>
+  useInfiniteQuery({
+    queryKey: keys.messagePages(filter),
+    queryFn: ({ pageParam }) => api.listMessages({ ...filter, cursor: pageParam }),
+    initialPageParam: undefined as string | undefined,
+    getNextPageParam: (page) => page.next_cursor ?? undefined,
+    placeholderData: keepPreviousData,
+  });
+
+export const useMessage = (id: string | undefined) =>
+  useQuery({ queryKey: keys.message(id ?? ""), queryFn: async () => (await api.getMessage(id!)).message, enabled: !!id });
+
+/** Numbers for the navigation badges. Under "messages", so anything that changes a message refreshes them. */
+export const useCounts = () => useQuery({ queryKey: keys.counts, queryFn: api.counts, refetchInterval: 60_000 });
+
+export function useSendMessage() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: api.sendMessage,
+    onSettled: () => client.invalidateQueries({ queryKey: keys.messages }),
+  });
+}
+
+/** Every message list and the draft badge change when a message is drafted, sent or settled. */
+function useInvalidateMessages() {
+  const client = useQueryClient();
+  return () => client.invalidateQueries({ queryKey: keys.messages });
+}
+
+export function useCreateDraft() {
+  const invalidate = useInvalidateMessages();
+  return useMutation({
+    mutationFn: (body: ComposeRequest & { mode: "draft" }) => api.createDraft(body),
+    onSettled: invalidate,
+  });
+}
+
+export function useUpdateDraft() {
+  const invalidate = useInvalidateMessages();
+  return useMutation({
+    mutationFn: ({ id, body }: { id: string; body: UpdateDraftRequest }) => api.updateDraft(id, body),
+    onSettled: invalidate,
+  });
+}
+
+/** Resolves with `sent: false` (HTTP 502) when Cloudflare refused it; 409 `draft_changed` is thrown. */
+export function useApproveDraft() {
+  const invalidate = useInvalidateMessages();
+  return useMutation({
+    mutationFn: ({ id, version }: { id: string; version: string }) => api.approveDraft(id, version),
+    onSettled: invalidate,
+  });
+}
+
+export function useDiscardDraft() {
+  const invalidate = useInvalidateMessages();
+  return useMutation({ mutationFn: (id: string) => api.discardDraft(id), onSettled: invalidate });
+}
+
+export function useRetryMessage() {
+  const invalidate = useInvalidateMessages();
+  return useMutation({ mutationFn: (id: string) => api.retryMessage(id), onSettled: invalidate });
+}
+
+export function useResolveMessage() {
+  const invalidate = useInvalidateMessages();
+  return useMutation({
+    mutationFn: ({ id, outcome }: { id: string; outcome: ResolveRequest["outcome"] }) => api.resolveMessage(id, { outcome }),
+    onSettled: invalidate,
+  });
+}
+
+/** Every project with its addresses, for sender pickers and agent permissions. */
+export function useProjectDetails(): { data: ProjectDetail[] | undefined; isPending: boolean; isError: boolean; error: unknown; refetch: () => void } {
+  const projects = useProjects();
+  const details = useQueries({
+    queries: (projects.data ?? []).map((project) => ({
+      queryKey: keys.project(project.id),
+      queryFn: async () => (await api.getProject(project.id)).project,
+    })),
+  });
+  const failed = projects.error ?? details.find((query) => query.isError)?.error ?? null;
+  const ready = projects.isSuccess && details.every((query) => query.isSuccess);
+  return {
+    data: ready ? details.map((query) => query.data!) : undefined,
+    isPending: !failed && !ready,
+    isError: !!failed,
+    error: failed,
+    refetch: () => {
+      void projects.refetch();
+      details.forEach((query) => void query.refetch());
+    },
+  };
+}
+
+export const useBounced = (projectId: string | undefined) =>
+  useQuery({
+    queryKey: keys.bounced(projectId ?? ""),
+    queryFn: async () => (await api.listBounced(projectId!)).bounced,
+    enabled: !!projectId,
+    staleTime: 60_000,
+  });
+
+// ---- Agents
+
+export const useAgents = () => useQuery({ queryKey: keys.agents, queryFn: async () => (await api.listAgents()).agents });
+
+/**
+ * Create and rotate answer with the key. The caller keeps it in component state for the key modal
+ * and calls `reset()` so it does not stay in the mutation cache; `gcTime: 0` drops it at once.
+ */
+export function useCreateAgent() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (body: CreateAgentRequest) => api.createAgent(body),
+    gcTime: 0,
+    onSuccess: () => client.invalidateQueries({ queryKey: keys.agents }),
+  });
+}
+
+export function useRotateAgentKey() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) => api.rotateAgentKey(id),
+    gcTime: 0,
+    onSuccess: () => client.invalidateQueries({ queryKey: keys.agents }),
+  });
+}
+
+export function useUpdateAgent() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: async ({ id, body }: { id: string; body: UpdateAgentRequest }) => (await api.updateAgent(id, body)).agent,
+    onSuccess: () => client.invalidateQueries({ queryKey: keys.agents }),
+  });
+}
+
+export function useRevokeAgent() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: async (id: string) => (await api.revokeAgent(id)).agent,
+    onSuccess: () => client.invalidateQueries({ queryKey: keys.agents }),
+  });
+}
+
+export function useDeleteAgent() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) => api.deleteAgent(id),
+    onSuccess: () => client.invalidateQueries({ queryKey: keys.agents }),
+  });
+}

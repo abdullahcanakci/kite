@@ -1,0 +1,178 @@
+# Cloudflare API notes
+
+What Kite relies on, as read from developers.cloudflare.com on 2026-12-20. Email Sending is in
+beta: re-check `developers.cloudflare.com/email-service/` before trusting a shape recorded here.
+
+## Sending (`send_email` binding)
+
+```ts
+env.EMAIL.send({
+  from: "billing@example.com" | { email, name },   // name is required in the object form
+  to, cc, bcc,                                      // string | {email,name} | array; max 50 combined
+  subject, html, text, replyTo,
+  headers: { "In-Reply-To": "<id@domain>", References: "<id@domain>", "X-Anything": "…" },
+  attachments: [{ content, filename, type, disposition: "attachment" | "inline", contentId? }],
+}): Promise<{ messageId: string }>
+```
+
+- Errors are `Error` with a `.code`: `E_SENDER_NOT_VERIFIED`, `E_SENDER_DOMAIN_NOT_AVAILABLE`,
+  `E_SENDER_DOMAIN_NOT_CONFIGURED`, `E_EMAIL_SENDING_NOT_READY`, `E_RECIPIENT_NOT_ALLOWED`,
+  `E_RECIPIENT_PLAN_RESTRICTED`, `E_RECIPIENT_SUPPRESSED`, `E_RATE_LIMIT_EXCEEDED`,
+  `E_DAILY_LIMIT_EXCEEDED`, `E_VALIDATION_ERROR`, `E_CONTENT_TOO_LARGE`, `E_DELIVERY_FAILED`,
+  `E_HEADER_*`, and others. A malformed argument throws a `TypeError` without a code.
+- Headers are an allowlist: `In-Reply-To`, `References`, `List-*`, `Auto-Submitted`, any `X-*`.
+  `Message-ID`, `Date`, `Return-Path`, `Content-Type` cannot be set. `From`, `To`, `Subject`,
+  `Reply-To` must go through the fields. One disallowed header rejects the whole send.
+- Limits: 25 MiB a message, 998-character subject, 32 attachments.
+- Whether the returned `messageId` equals the `Message-ID` header or the id in delivery events is
+  not documented. To verify on a real account.
+- The sender must be on a domain onboarded for Email Sending. One unrestricted binding can send
+  for several domains (inferred: the binding has no domain field).
+
+## Delivery events
+
+Published as event subscriptions to a Queue, one subscription per sending domain, all of which
+can point at the same queue:
+
+```
+wrangler queues subscription create <QUEUE> --source email.sending --events <EVENTS> \
+  --zone-id <ZONE_ID> --domain <SENDING_DOMAIN>
+```
+
+Event `type` is `cf.email.sending.message.<delivered|deferred|bounced|failed|rejected|complained>`.
+One event per recipient. The only timestamp is `metadata.eventTimestamp`.
+
+```json
+{ "type": "cf.email.sending.message.bounced",
+  "source": { "type": "email.sending", "zoneId": "…", "domain": "example.com" },
+  "payload": { "eventId": "…", "messageId": "…", "sender": "noreply@example.com",
+    "recipient": "user@example.net", "subject": "Welcome", "terminal": true,
+    "delivery": { "status": "bounced", "provider": "external_smtp", "smtpStatusCode": "550",
+      "smtpEnhancedStatusCode": "5.1.1", "smtpResponse": "550 5.1.1 User unknown" },
+    "bounce": { "type": "hard", "classification": "permanent_failure", "reason": "550 5.1.1 User unknown" } },
+  "metadata": { "eventSubscriptionId": "…", "eventSchemaVersion": 1, "eventTimestamp": "2026-06-01T02:48:57.132Z" } }
+```
+
+- `deferred`: `terminal: false`, `bounce.type: "soft"`. `failed`: `failure.reason`.
+  `rejected`: `rejection: { reason, party, detail }`. `complained`: `complaint.type`.
+- Open question: the docs say events are published for messages sent "to verified destination
+  addresses". If that is literal, bounces for ordinary recipients would not arrive. To verify.
+
+## Receiving (`email()` handler)
+
+```ts
+message.from; message.to;          // envelope addresses
+message.headers; message.raw;      // raw is a single-use stream
+message.rawSize;
+message.setReject(reason);         // permanent rejection
+await message.forward(rcptTo);     // destination must be a verified address
+```
+
+- Runs once per envelope recipient. A thrown error makes the sender retry, and a retry can re-run
+  recipients that already succeeded: deduplicate on `Message-ID` plus recipient.
+- 25 MiB inbound. 200 routing rules a domain.
+- Do not trust `headers.get("authentication-results")` for authentication decisions.
+
+## Local development and tests
+
+- `wrangler dev`: POST a raw message (with a `Message-ID`) to
+  `http://localhost:8787/cdn-cgi/local/email?from=…&to=…` to run the `email()` handler.
+- Locally `send_email` sends nothing: it logs the message and writes it to a temp file.
+- Tests use `@cloudflare/vitest-plugin`. There is no helper to invoke `email()`; call the handler
+  with a constructed message (`test/mail.ts` fakes `ForwardableEmailMessage`). Queues:
+  `createMessageBatch` and `getQueueResult`.
+- Observed in the test runtime on 2026-12-20 (local simulator only, not production behaviour):
+  - `env.EMAIL.send({...})` returns `{ messageId: "<random@sender-domain>" }`, shaped like a
+    Message-ID header. Kite stores it as `provider_id` and, when it has that shape, as
+    `header_message_id` so replies thread. Whether production returns the same shape is unverified.
+  - The simulator accepted a `Message-ID` header, so it does not enforce the header allowlist.
+    Tests cannot catch a disallowed header; Kite only ever sets `In-Reply-To` and `References`.
+  - It validates recipients (a send with none throws a `TypeError`).
+  - `vi.spyOn(env.EMAIL, "send")` works for observing or replacing sends.
+- API tests call `worker.fetch(request, { ...env, ACCESS_TEAM_DOMAIN, ACCESS_AUD, ACCESS_JWKS }, ctx)`
+  (`test/api-helpers.ts`): the spread keeps the real D1, R2 and `send_email` bindings, and the
+  Access variables point at an RSA key pair generated in the test. Nothing is set in
+  `vitest.config.ts`, so each test can choose its own variables (2026-12-20).
+- D1 refuses a `LIKE` pattern past a small length ("LIKE or GLOB pattern too complex", seen with a
+  300-character pattern on 2026-12-20). Text search uses `instr(lower(col), lower(?))` instead.
+
+## Keeping ids out of this repository
+
+- `account_id` can come from `CLOUDFLARE_ACCOUNT_ID`.
+- D1 `database_id`: Wrangler's automatic provisioning lets a binding omit the id, but on deploy it
+  creates the resource and writes the id back into the config file. Do not commit that change.
+
+## Static assets (the panel)
+
+Read from developers.cloudflare.com/workers/static-assets/ (binding, routing/worker-script,
+routing/single-page-application, routing/advanced/html-handling, headers) on 2026-12-20, with
+Wrangler 4.176 and `@cloudflare/vitest-plugin` 1.13.
+
+```jsonc
+"assets": { "directory": "./ui/dist", "binding": "ASSETS",
+            "not_found_handling": "single-page-application", "run_worker_first": true }
+```
+
+- **Documented:** `run_worker_first: true` "will unconditionally invoke your Worker script"
+  (static-assets/binding). The single-page-application page says that with a compatibility date of
+  2025-04-01 or later (ours is later) *navigation requests* (`Sec-Fetch-Mode: navigate`) do not
+  invoke the Worker when `not_found_handling` is set, and then: "If you wish to run the Worker script
+  ahead of serving static assets (e.g. to log requests, or perform some authentication checks), you
+  can additionally configure the `assets.run_worker_first` setting. This will retain your
+  `assets.not_found_handling` behavior when no other asset matches, while still allowing you to
+  control access to your application with your Worker script." Its routing flowchart checks the
+  `run_worker_first` match first; the navigation check comes later, only for requests that matched
+  no `run_worker_first` path.
+- **Seen locally** (`wrangler dev`, Wrangler 4.176): a request with `Sec-Fetch-Mode: navigate` for
+  a deep link reached the Worker and came back with the Worker's headers; without Access it got
+  the 401 page.
+- **Inferred:** that production routing matches the flowchart and local Wrangler. See "To verify on a
+  real deploy" below.
+- `env.ASSETS.fetch(request)` applies `html_handling` and `not_found_handling`. Only the pathname
+  matters (any hostname works). With `single-page-application`, a path that matches no file gets
+  `/index.html` with 200 (documented). **Seen locally, not documented:** this did not depend on
+  `Sec-Fetch-Mode` or `Accept`; a missing `/assets/x.js` also gets index.html; HEAD answers 200
+  with no body and POST answers 405; `/index.html` answered 200 locally, although the html_handling
+  page lists a 307 to `/` for it in production. The Worker passes the request through as it is, so
+  either answer is fine.
+- Default asset headers (documented): `Cache-Control: public, max-age=0, must-revalidate` and
+  `ETag`. `_headers` rules "are not applied to responses generated by your Worker code"; whether
+  that covers `ASSETS.fetch` responses is not stated, so Kite keeps no `_headers` file. It copies
+  each response and sets its security and cache headers in `src/panel.ts`, which the tests check.
+- Seen locally, not documented: `wrangler dev` and `wrangler deploy` (`--dry-run` too) stop with an error when the assets directory
+  does not exist, which is why `npm run dev` builds the panel first when `ui/dist` is missing.
+- Tests (read from the plugin's source, 1.13): the vitest plugin builds the ASSETS binding from
+  wrangler.jsonc, without checking that the directory exists. `miniflare.assets.directory` in `vitest.config.ts` overrides only the
+  directory (it is merged over the config's `assets`), so tests serve `test/fixtures/panel` with the
+  same SPA and worker-first settings. Neither `SELF` nor `exports.default.fetch` passes through the
+  asset router (both answered 401 with `run_worker_first` true or false), so a test pins the parsed
+  `assets` config instead (`TEST_ASSETS_CONFIG`).
+
+### CSP and the message iframe
+
+Read from the HTML standard and CSP3 on 2026-12-20; checked in Chromium 159, not in Firefox or Safari.
+
+- An `about:srcdoc` document's policy container is "a clone of" its parent's (HTML, "determining
+  navigation params policy container"). There is no exception for sandboxed frames, so the
+  panel's CSP applies inside the message frame on top of the frame's own meta policy. In Chromium,
+  removing `'unsafe-inline'` from the panel's `style-src` turned the message's `<style>` and
+  `style=""` off.
+- In the specs a srcdoc navigation is not fetched, so `frame-src` is never consulted for it.
+  Chromium agrees: it rendered the frame under `frame-src 'none'`, `'self'` and with no frame-src.
+  The panel uses `frame-src 'self'`. `about:` is left out: whether it is a valid source for
+  srcdoc is unsettled. `frame-ancestors` returns "Allowed" for local URLs (CSP3 6.4.2.1), so the
+  panel's `frame-ancestors 'none'` does not block its own srcdoc frame.
+- 'self' in the inherited copy refers to the panel's origin (CSP3 self-origin). The frame's own meta
+  policy (`default-src 'none'`) forbids loading anything from it anyway.
+- `cid:` images are not in the panel's `img-src`: the panel does not resolve them.
+
+### To verify on a real deploy
+
+- A navigation request (open a deep link in a fresh browser session) to the panel reaches the
+  Worker: without an Access session Cloudflare Access sends you to sign in; with a request that gets
+  past Access but carries no valid `Cf-Access-Jwt-Assertion`, the Worker's 401 page appears, never the
+  panel shell. Check also that panel responses carry the CSP header (it comes only from the Worker).
+- `GET /assets/<hashed file>` without a valid token is a 401.
+- In Firefox and Safari: a message with inline styles and a data: image renders inside the panel's
+  sandboxed srcdoc frame under the panel's CSP.
+

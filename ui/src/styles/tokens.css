@@ -1,0 +1,94 @@
+/*
+ * Kite design tokens: the one place for colours, type, spacing, radii and control sizes.
+ * Values come from the approved mockups. Fonts: the mockups use Inter, Space Grotesk and
+ * JetBrains Mono. They are named first here but NOT loaded (no third-party font CDN); the system
+ * stack is what most people will see until self-hosting the fonts is decided.
+ */
+:root {
+  /* Colour */
+  --c-ink: #16181d;
+  --c-muted: #5b6068;
+  --c-bg: #f4f5f2;
+  --c-surface: #ffffff;
+  --c-surface-2: #fafaf8;
+  --c-line: #dcdfd8;
+  --c-line-soft: #e3e5df;
+  --c-control-border: #c3c7bf;
+  --c-accent: #1f4fd8;
+  --c-accent-strong: #163a9e;
+  --c-accent-tint: #e4e9f8;
+  --c-selected: #eef2fc;
+  --c-danger: #8a3a0a;
+  --c-on-dark: #ffffff;
+  --c-scrim: rgba(22, 24, 29, 0.55);
+  --c-focus: #1f4fd8;
+
+  /* Type */
+  --font-ui: "Inter", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-display: "Space Grotesk", "Inter", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --fs-body: 14px;
+  --fs-control: 13px;
+  --fs-small: 12px;
+  --fs-tiny: 10px;
+  --fs-mono: 12.5px;
+  --fs-h-page: 20px;
+  --fs-h-detail: 24px;
+  --fs-h-section: 16px;
+  --fs-h-aside: 15px;
+  --fs-h-modal: 20px;
+  --lh-body: 1.45;
+
+  /* Spacing */
+  --sp-1: 4px;
+  --sp-2: 6px;
+  --sp-3: 8px;
+  --sp-4: 10px;
+  --sp-5: 12px;
+  --sp-6: 14px;
+  --sp-7: 16px;
+  --sp-8: 20px;
+  --sp-9: 24px;
+  --sp-10: 28px;
+
+  /* Radii */
+  --r-field: 7px;
+  --r-control: 8px;
+  --r-card: 10px;
+  --r-modal: 12px;
+  --r-pill: 999px;
+
+  /* Sizes */
+  --control-h: 34px;
+  --control-fs: var(--fs-control);
+  --pill-h: 28px;
+  --icon-btn: 36px;
+  --rail-w: 64px;
+  --tabbar-h: 56px;
+  --phone-header-h: 56px;
+
+  /* Elevation */
+  --shadow-modal: 0 18px 50px rgba(22, 24, 29, 0.3);
+  --shadow-menu: 0 10px 30px rgba(22, 24, 29, 0.16);
+  --shadow-fab: 0 6px 18px rgba(22, 24, 29, 0.25);
+
+  /* Motion */
+  --dur: 140ms;
+}
+
+/* Phone: one breakpoint, 640px. Controls grow to 42px and inputs to 15px (no zoom on focus in iOS). */
+@media (max-width: 640px) {
+  :root {
+    --control-h: 42px;
+    --control-fs: 15px;
+    --pill-h: 32px;
+    --fs-h-page: 18px;
+    --fs-h-detail: 20px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --dur: 0ms;
+  }
+}

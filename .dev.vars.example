@@ -1,0 +1,6 @@
+# Copy to .dev.vars for `wrangler dev`. Never commit .dev.vars.
+ACCESS_TEAM_DOMAIN=your-team.cloudflareaccess.com
+ACCESS_AUD=replace-with-the-access-application-aud-tag
+# Local development only: act as this owner on localhost when Access is not configured.
+# Leave ACCESS_TEAM_DOMAIN and ACCESS_AUD empty to use it.
+DEV_OWNER_EMAIL=owner@kite.example

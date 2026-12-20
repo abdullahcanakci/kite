@@ -1,0 +1,54 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "kite",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-15",
+
+  // The panel, built by `npm run build` into ui/dist. The Worker runs first for every request, so no
+  // file is served without its Access check (src/panel.ts); unknown paths get index.html (the panel
+  // routes in the browser). See docs/cloudflare-notes.md.
+  "assets": {
+    "directory": "./ui/dist",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": true
+  },
+
+  // Vars, set with `wrangler secret put` or in .dev.vars for local runs (see .dev.vars.example):
+  //   ACCESS_TEAM_DOMAIN  Cloudflare Access team domain, e.g. your-team.cloudflareaccess.com
+  //   ACCESS_AUD          Audience (AUD) tag of the Access application that protects the panel
+  // Local development only:
+  //   DEV_OWNER_EMAIL     act as this owner on localhost when Access is not configured
+
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "kite",
+      // Placeholder. The real database id is supplied at deploy time and is not kept in this repo.
+      "database_id": "00000000-0000-0000-0000-000000000000",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "r2_buckets": [
+    {
+      "binding": "MAIL",
+      "bucket_name": "kite-mail"
+    }
+  ],
+  "send_email": [
+    {
+      "name": "EMAIL"
+    }
+  ],
+  // Delivery events from Email Sending. Each sending domain gets an event subscription that points
+  // at this queue (see docs/cloudflare-notes.md); the Worker's queue() handler consumes it.
+  "queues": {
+    "consumers": [
+      {
+        "queue": "kite-email-events",
+        "max_batch_size": 25,
+        "max_retries": 5
+      }
+    ]
+  }
+}

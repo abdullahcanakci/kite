@@ -1,0 +1,23 @@
+{
+  // Declarations for the backend's API types, so the panel can `import type` from ../src/api/types
+  // without type-checking Worker code against the DOM. Built by `tsc -b`; output is not committed.
+  "compilerOptions": {
+    "composite": true,
+    "emitDeclarationOnly": true,
+    "declaration": true,
+    "outDir": "./.api-types",
+    "tsBuildInfoFile": "./.api-types/tsconfig.api.tsbuildinfo",
+    "rootDir": "../src",
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "lib": ["ES2022"],
+    "types": ["@cloudflare/workers-types"],
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "skipLibCheck": true,
+    "isolatedModules": true,
+    "resolveJsonModule": true
+  },
+  "include": ["../src"]
+}

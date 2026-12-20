@@ -1,0 +1,223 @@
+/**
+ * Request and response bodies of the panel's HTTP API (`/api`). The panel imports these instead of
+ * declaring its own. Service inputs take `unknown` fields because they validate everything; the
+ * request types here say what the API expects and are assignable to them.
+ */
+import type { Permission } from "../auth/actor";
+import type { AgentKind, AgentView, AgentWithKey } from "../services/agents";
+import type { BouncedAddress } from "../services/delivery";
+import type { AuthorKind, MessageCounts, MessageDetail, MessageDirection, MessagePage } from "../services/messages";
+import type { OutboundResult } from "../services/outbound";
+import type { Address, Project, ProjectDetail } from "../services/projects";
+import type { RenderedTemplate, Template } from "../services/templates";
+
+export type { AgentGrantView, AgentKind, AgentView, AgentWithKey, PermissionFlags } from "../services/agents";
+export type { Permission } from "../auth/actor";
+export type { BouncedAddress } from "../services/delivery";
+export type {
+  AttachmentInfo,
+  AuthorKind,
+  DeliveryEventView,
+  MessageBody,
+  MessageDetail,
+  MessageDirection,
+  MessagePage,
+  MessageStatus,
+  MessageSummary,
+} from "../services/messages";
+export type { OutboundResult } from "../services/outbound";
+export type { Address, Project, ProjectDetail } from "../services/projects";
+export type { RenderedTemplate, Template } from "../services/templates";
+
+// ---- Errors
+
+/** Every error response. `details` is present for some codes, e.g. `missing_variables`. */
+export interface ApiError {
+  error: { code: string; message: string; details?: unknown };
+}
+
+// ---- Me
+
+export interface MeResponse {
+  email: string;
+}
+
+// ---- Counts
+
+/** GET /api/counts: numbers for the panel's navigation. `drafts_pending`: status 'draft' written by agents, all projects. */
+export type CountsResponse = MessageCounts;
+
+// ---- Projects and addresses
+
+export type ProjectStatus = "unknown" | "working" | "broken";
+
+export interface CreateProjectRequest {
+  name?: string;
+  domain: string;
+  color?: string;
+  zone_id?: string | null;
+}
+export interface UpdateProjectRequest {
+  name?: string;
+  color?: string;
+  receiving_status?: ProjectStatus;
+  sending_status?: ProjectStatus;
+}
+export interface ProjectListResponse {
+  projects: Project[];
+}
+export interface ProjectResponse {
+  project: Project;
+}
+export interface ProjectDetailResponse {
+  project: ProjectDetail;
+}
+
+export interface CreateAddressRequest {
+  /** Lower case; "*" is the catch-all. */
+  local_part: string;
+  can_send?: boolean;
+  copy_to?: string | null;
+}
+export interface UpdateAddressRequest {
+  can_send?: boolean;
+  copy_to?: string | null;
+}
+export interface AddressResponse {
+  address: Address;
+}
+
+// ---- Templates
+
+export interface CreateTemplateRequest {
+  name: string;
+  subject: string;
+  html?: string;
+  text?: string;
+  default_sender?: string | null;
+  samples?: Record<string, string>;
+}
+export type UpdateTemplateRequest = Partial<CreateTemplateRequest>;
+export interface TemplateListResponse {
+  templates: Template[];
+}
+export interface TemplateResponse {
+  template: Template;
+}
+export interface RenderTemplateRequest {
+  variables?: Record<string, string | number | boolean>;
+  /** Fill variables not given from the template's samples. */
+  use_samples?: boolean;
+}
+/**
+ * POST /api/templates/preview: renders content that has not been saved, validated as a saved template
+ * would be; nothing is stored. Answers `RenderTemplateResponse`.
+ */
+export interface TemplatePreviewRequest {
+  project_id: string;
+  subject: string;
+  html?: string;
+  text?: string;
+  samples?: Record<string, string>;
+  variables?: Record<string, string>;
+  /** Fill variables not given from `samples`. */
+  use_samples?: boolean;
+}
+export interface RenderTemplateResponse {
+  rendered: RenderedTemplate;
+}
+/** POST /api/templates/preview answers the same envelope as the render route. */
+export type TemplatePreviewResponse = RenderTemplateResponse;
+
+// ---- Messages
+
+/** Query string of GET /api/messages. `status` is a comma-separated list. */
+export interface MessageListQuery {
+  project_id?: string;
+  direction?: MessageDirection;
+  status?: string;
+  author_kind?: AuthorKind;
+  thread_id?: string;
+  q?: string;
+  limit?: number;
+  cursor?: string;
+}
+export type MessageListResponse = MessagePage;
+export interface MessageResponse {
+  message: MessageDetail;
+}
+
+/** Content: either a template with variables, or subject with text and/or html. */
+export interface ComposeFields {
+  from?: string;
+  to: string[] | string;
+  subject?: string;
+  text?: string;
+  html?: string;
+  template_id?: string;
+  template_name?: string;
+  variables?: Record<string, string | number | boolean>;
+  /** Kite id of the message this answers. */
+  in_reply_to?: string;
+}
+export interface ComposeRequest extends ComposeFields {
+  mode: "send" | "draft";
+  project_id: string;
+}
+/** Editing a draft. See `updateDraft`: content fields replace the draft's content as a group. */
+export type UpdateDraftRequest = Partial<ComposeFields>;
+export interface ApproveRequest {
+  /** The `version` of the draft the owner looked at. */
+  version: string;
+}
+export interface ResolveRequest {
+  outcome: "sent" | "failed";
+}
+
+/** Draft create, edit and discard. */
+export type DraftResponse = OutboundResult;
+
+/**
+ * Anything that sends (compose with mode "send", approve, retry). HTTP 200 with `sent: true` when
+ * Cloudflare accepted it; HTTP 502 with `sent: false` and `error` when it did not.
+ */
+export interface SendResponse extends OutboundResult {
+  sent: boolean;
+  error?: ApiError["error"];
+}
+
+/** Resolving a stuck message. */
+export type ResolveResponse = OutboundResult;
+
+// ---- Agents
+
+export interface AgentGrantRequest {
+  project_id: string;
+  /** Missing permissions are false. */
+  permissions?: Partial<Record<Permission, boolean>>;
+  sender_address_ids?: string[];
+}
+export interface CreateAgentRequest {
+  name: string;
+  kind?: AgentKind;
+  grants?: AgentGrantRequest[];
+}
+export interface UpdateAgentRequest {
+  name?: string;
+  /** Replaces all of the agent's grants. */
+  grants?: AgentGrantRequest[];
+}
+export interface AgentListResponse {
+  agents: AgentView[];
+}
+export interface AgentResponse {
+  agent: AgentView;
+}
+/** Create and rotate only: the one time the key is shown. */
+export type AgentKeyResponse = AgentWithKey;
+
+// ---- Bounces
+
+export interface BouncedListResponse {
+  bounced: BouncedAddress[];
+}
