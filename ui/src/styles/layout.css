@@ -138,7 +138,20 @@
 @media (max-width: 640px) {
   .app {
     flex-direction: column;
+    padding-top: var(--safe-t);
     padding-bottom: var(--tabbar-h);
+  }
+
+  /* A solid strip behind the status bar, so content never scrolls under it. */
+  .app::before {
+    position: fixed;
+    top: 0;
+    right: 0;
+    left: 0;
+    z-index: 40;
+    height: var(--safe-t);
+    background: var(--c-surface);
+    content: "";
   }
 
   .nav {
@@ -151,7 +164,7 @@
     flex-direction: row;
     gap: 0;
     height: var(--tabbar-h);
-    padding: 0;
+    padding: 0 0 var(--safe-b);
     border-top: 1px solid var(--c-line);
     border-right: 0;
     background: var(--c-surface);
@@ -169,7 +182,7 @@
     gap: 3px;
     width: auto;
     min-width: 0;
-    height: var(--tabbar-h);
+    height: var(--tabbar-inner-h);
     border-radius: 0;
     color: var(--c-muted);
     font-size: var(--fs-tiny);

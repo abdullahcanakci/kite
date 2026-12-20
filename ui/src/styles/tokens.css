@@ -74,7 +74,14 @@
   --pill-h: 28px;
   --icon-btn: 36px;
   --rail-w: 64px;
-  --tabbar-h: 56px;
+  /* Space the device keeps for itself: the status bar or notch at the top, the home indicator and
+     rounded corners at the bottom. Zero on desktop and in a normal browser tab. */
+  --safe-t: env(safe-area-inset-top, 0px);
+  --safe-b: env(safe-area-inset-bottom, 0px);
+  --tabbar-inner-h: 56px;
+  /* The tab bar's full height, including the home-indicator area, so everything placed "above the
+     tab bar" clears it. */
+  --tabbar-h: calc(var(--tabbar-inner-h) + var(--safe-b));
   --phone-header-h: 56px;
 
   /* Elevation */

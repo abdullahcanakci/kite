@@ -582,7 +582,7 @@ select.control {
     min-height: 100%;
     max-width: none;
     margin: 0;
-    padding: var(--sp-7);
+    padding: calc(var(--sp-7) + var(--safe-t)) var(--sp-7) calc(var(--sp-7) + var(--safe-b));
     border-radius: 0;
     box-shadow: none;
   }
