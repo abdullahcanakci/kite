@@ -73,6 +73,72 @@ await message.forward(rcptTo);     // destination must be a verified address
 - 25 MiB inbound. 200 routing rules a domain.
 - Do not trust `headers.get("authentication-results")` for authentication decisions.
 
+## DNS records (the DNS check)
+
+Read on 2026-12-20. The Email Routing pages Kite's task pointed at now redirect into the Email Service
+docs: `developers.cloudflare.com/email-routing/setup/email-routing-dns-records/` lands on
+**[domains]** = `https://developers.cloudflare.com/email-service/configuration/domains/`, and
+`/email-routing/postmaster/` on **[postmaster]** =
+`https://developers.cloudflare.com/email-service/reference/postmaster/`.
+
+What `src/services/dns.ts` checks, and where each record comes from:
+
+| Key | Lookup | Documented value | Source | Kite's rule |
+| --- | --- | --- | --- | --- |
+| `receiving_mx` | `MX <domain>` | `route1/route2/route3.mx.cloudflare.net`, "Priority: Assigned automatically by Cloudflare" | [domains] Routing records | every MX host ends in `.mx.cloudflare.net` |
+| `receiving_spf` | `TXT <domain>` | `v=spf1 include:_spf.mx.cloudflare.net ~all` | [domains] Routing records; [postmaster] "MX and SPF records" | exactly one `v=spf1` record, with the term `include:_spf.mx.cloudflare.net` |
+| `receiving_dkim` | `TXT cf2024-1._domainkey.<domain>` | `v=DKIM1; h=sha256; k=rsa; p=<key>` ("selector provided by Cloudflare") | [domains] Routing records; [postmaster] "DKIM signature" | a `v=DKIM1` record with a non-empty `p=` |
+| `sending_mx` | `MX cf-bounce.<domain>` | `route1/route2/route3.mx.cloudflare.net` | [domains] Sending records | as `receiving_mx` |
+| `sending_spf` | `TXT cf-bounce.<domain>` | `v=spf1 include:_spf.mx.cloudflare.net ~all` | [domains] Sending records | as `receiving_spf` |
+| `sending_dkim` | `TXT cf-bounce._domainkey.<domain>` | `v=DKIM1; h=sha256; k=rsa; p=<key>` ("selector managed by Cloudflare") | [domains] Sending records; [postmaster] | as `receiving_dkim` |
+| `sending_dmarc` | `TXT _dmarc.<domain>` | `v=DMARC1; p=reject;`, added "only if the domain has no DMARC record"; not locked, the owner may change or delete it | [domains] Sending records | exactly one `v=DMARC1` record; any policy |
+
+- **MX hosts.** [domains] lists `route1`–`route3.mx.cloudflare.net`; [postmaster] says Email Routing
+  "announces multiple MX servers under the `*.mx.cloudflare.net` zone" and shows other host names
+  (`amir.mx.cloudflare.net` and others). So Kite accepts any host under `.mx.cloudflare.net` and
+  calls anything else "wrong" ([domains]: "Email Routing requires Cloudflare MX records ... Cannot use
+  Email Routing with external mail servers").
+- **The DKIM selectors are fixed names** ([domains]: "Email Routing uses its own DKIM selector
+  (`cf2024-1._domainkey`) ... distinct from the sending DKIM selector (`cf-bounce._domainkey`)"). The
+  key differs per domain, so Kite checks only that a key is published, not that it is the right one.
+- **More than one SPF record is "wrong"** ([domains] troubleshooting: "Ensure only one SPF record
+  exists"). Two DMARC records are "wrong" too: RFC 7489 6.6.3 says a receiver then applies no policy.
+- **Which records gate the status.** Receiving is "working" when the apex MX and SPF are ok; sending
+  when the `cf-bounce` MX, SPF and DKIM are ok. Any of those missing or wrong is "broken". DMARC and the
+  routing DKIM key are shown with their own status but do not change the project's status: DMARC is
+  the owner's policy (Cloudflare leaves an existing one alone, and it can be edited or deleted), and
+  the routing DKIM key signs forwarded mail, which receiving into Kite does not depend on. That split
+  is Kite's choice, not Cloudflare's.
+- **Cannot be checked from DNS:** whether Email Routing is enabled and its rules deliver to this
+  Worker; whether the domain is onboarded and verified for Email Sending (both live in Cloudflare's
+  settings, which need an API token Kite does not use); whether a published DKIM key is the right one;
+  SPF terms nested in another include. Receiving is proven by a test message arriving.
+- Propagation: [domains] says to "Wait 5-15 minutes for DNS propagation" after onboarding. The
+  resolver also caches answers up to their TTL.
+
+### DNS-over-HTTPS (JSON)
+
+Read from `https://developers.cloudflare.com/1.1.1.1/encryption/dns-over-https/make-api-requests/dns-json/`
+on 2026-12-20.
+
+- `GET https://cloudflare-dns.com/dns-query?name=<name>&type=<type>` with `Accept: application/dns-json`.
+  `type` is a name or number (default `A`).
+- Response: `Status` (the DNS RCODE), `Answer[]` with `name`, `type` (number), `TTL`, `data`. An
+  invalid request gets HTTP 400 with `{ "error": "..." }`. The page cautions that the JSON format has no
+  RFC and "might be different between providers" and may change.
+- Kite treats Status 0 (NOERROR) and 3 (NXDOMAIN) as answers, keeps only `Answer` rows of the asked type
+  (15 MX, 16 TXT; a CNAME on the way is its own row), and treats any other Status, a non-200, bad JSON
+  or a timeout (3 s, one retry on a network error or a 5xx) as a failed lookup: that record is
+  "unknown", never "missing".
+- **Observed, not documented** (curl against the resolver, 2026-12-20, for `example.com`):
+  - TXT `data` comes wrapped in double quotes (`"\"v=spf1 -all\""`). Not seen here but expected from
+    the DNS format: a value over 255 bytes (a DKIM key) comes as several quoted strings, which Kite
+    joins without spaces (RFC 7208 3.3). Tests cover it with made-up data.
+  - Names in `Answer` may or may not carry a trailing dot (the docs' example has one; the live answer
+    did not).
+  - A name with no records of the type answered `Status: 0` with no `Answer` field at all.
+  - `example.com` publishes a null MX, `0 .` (RFC 7505), which Kite reports as "wrong".
+
 ## Local development and tests
 
 - `wrangler dev`: POST a raw message (with a `Message-ID`) to

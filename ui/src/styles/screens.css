@@ -459,6 +459,31 @@
   gap: var(--sp-3);
 }
 
+/* ---- DNS records (step 2 and the project page) */
+.dns-type {
+  color: var(--c-muted);
+}
+
+.dns-label,
+.dns-hint {
+  display: block;
+}
+
+.dns-hint {
+  margin-top: var(--sp-1);
+}
+
+.dns-found {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.dns-not-checked {
+  margin: 0;
+  padding-left: 1.2em;
+}
+
 .checklist {
   display: flex;
   flex-direction: column;

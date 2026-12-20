@@ -54,8 +54,11 @@ describe("projects and addresses", () => {
     expect(detail.body.project).toMatchObject({ id, domain, name: "Shop" });
     expect(detail.body.project.addresses.map((a) => a.local_part)).toEqual(["hello"]);
 
-    const patched = await json(`/api/projects/${id}`, { method: "PATCH", body: { name: "Shop 2", sending_status: "working" } });
-    expect(patched.body.project).toMatchObject({ name: "Shop 2", sending_status: "working" });
+    const patched = await json(`/api/projects/${id}`, { method: "PATCH", body: { name: "Shop 2" } });
+    expect(patched.body.project).toMatchObject({ name: "Shop 2", sending_status: "unknown" });
+    // Only the DNS check sets a status.
+    const refused = await json(`/api/projects/${id}`, { method: "PATCH", body: { sending_status: "working" } });
+    expect(refused.status).toBe(400);
 
     const addressId = address.body.address.id as string;
     const changed = await json(`/api/addresses/${addressId}`, { method: "PATCH", body: { can_send: false } });

@@ -70,6 +70,18 @@ export function useUpdateProject(id: string) {
   });
 }
 
+/** Looks the project's records up in public DNS. The server stores the statuses; the caches take them from the answer. */
+export function useDnsCheck(projectId: string) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: () => api.checkProjectDns(projectId),
+    onSuccess: ({ project }) => {
+      client.setQueryData(keys.project(projectId), project);
+      return client.invalidateQueries({ queryKey: keys.projects, exact: true });
+    },
+  });
+}
+
 export function useDeleteProject() {
   const client = useQueryClient();
   return useMutation({

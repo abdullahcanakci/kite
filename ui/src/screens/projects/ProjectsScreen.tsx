@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
-import { useDeleteProject, useProject, useProjects, useUpdateProject } from "../../api/hooks";
+import { useDeleteProject, useDnsCheck, useProject, useProjects, useUpdateProject } from "../../api/hooks";
 import type { Address, ProjectDetail } from "../../api/types";
 import { Banner } from "../../components/Banner";
 import { Button } from "../../components/Button";
@@ -12,9 +12,11 @@ import { ProjectDot } from "../../components/ProjectDot";
 import { Skeleton, SkeletonRows } from "../../components/Spinner";
 import { useToast } from "../../components/Toast";
 import { errorText, isNotFound } from "../../lib/errors";
+import { longDate } from "../../lib/format";
 import { PageHeader } from "../../shell/PageHeader";
 import { AddressModal } from "./AddressModal";
-import { isBroken, ProjectStatusChips, StatusChip } from "./status";
+import { foundText, problemText } from "./dns";
+import { ProjectStatusChips, StatusChip } from "./status";
 
 /** Projects: the list on the left, the chosen project on the right (one at a time on a phone). */
 export function ProjectsScreen() {
@@ -164,57 +166,7 @@ function ProjectForm({ project }: { project: ProjectDetail }) {
           </div>
         </div>
 
-        <section className="section" aria-labelledby="domain-heading">
-          <div className="section-head">
-            <h2 id="domain-heading" className="section-title">
-              Domain
-            </h2>
-            {/* TODO(backend): "Check DNS again" needs a DNS check endpoint; left out until one exists. */}
-          </div>
-          {isBroken(project) && (
-            <Banner title={`Something is not working for ${project.domain}`}>
-              Kite marked this domain as broken. Check the domain's Email Routing and Email Sending settings in the Cloudflare dashboard.
-            </Banner>
-          )}
-          <div className="table-wrap">
-            <table className="table table-stack">
-              <thead>
-                <tr>
-                  <th scope="col" className="w-22">
-                    <span className="visually-hidden">Direction</span>
-                  </th>
-                  <th scope="col">What Cloudflare needs</th>
-                  <th scope="col" className="w-18">
-                    Status
-                  </th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr>
-                  <th scope="row" className="strong">
-                    Receiving
-                  </th>
-                  <td>
-                    Email Routing on, MX and SPF on <span className="mono">{project.domain}</span>
-                  </td>
-                  <td className="stack-end">
-                    <StatusChip status={project.receiving_status} />
-                  </td>
-                </tr>
-                <tr>
-                  <th scope="row" className="strong">
-                    Sending
-                  </th>
-                  <td>Domain onboarded for Email Sending: bounce MX and SPF, DKIM, DMARC</td>
-                  <td className="stack-end">
-                    <StatusChip status={project.sending_status} />
-                  </td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-          <p className="muted small">Kite does not check DNS records yet, so the status stays “Not checked”.</p>
-        </section>
+        <DomainStatus project={project} />
 
         <section className="section" aria-labelledby="addresses-heading">
           <div className="section-head">
@@ -262,6 +214,96 @@ function ProjectForm({ project }: { project: ProjectDetail }) {
         </ConfirmDialog>
       )}
     </>
+  );
+}
+
+const sentence = (text: string) => text[0]!.toUpperCase() + text.slice(1);
+
+/** The domain's receiving and sending status, as the last DNS check stored it, with a way to check again. */
+function DomainStatus({ project }: { project: ProjectDetail }) {
+  const check = useDnsCheck(project.id);
+  const notify = useToast();
+  const receivingBroken = project.receiving_status === "broken";
+  const sendingBroken = project.sending_status === "broken";
+  const problems = [receivingBroken && problemText(project, "receiving"), sendingBroken && problemText(project, "sending")]
+    .filter(Boolean)
+    .join(", ");
+
+  async function checkAgain() {
+    await check.mutateAsync();
+    notify("DNS checked");
+  }
+  const checkButton = (label: string) => (
+    <Button onClick={() => void checkAgain().catch(() => {})} busy={check.isPending}>
+      {label}
+    </Button>
+  );
+
+  return (
+    <section className="section" aria-labelledby="domain-heading">
+      <div className="section-head">
+        <h2 id="domain-heading" className="section-title">
+          Domain status
+        </h2>
+        {!(receivingBroken || sendingBroken) && checkButton("Check DNS again")}
+      </div>
+      {check.isError && <Banner>{errorText(check.error)} Nothing was checked; the status below is unchanged.</Banner>}
+      {(receivingBroken || sendingBroken) && (
+        <Banner
+          title={`${receivingBroken && sendingBroken ? "Receiving and sending are" : receivingBroken ? "Receiving is" : "Sending is"} not working for ${project.domain}`}
+          actions={
+            <>
+              {checkButton("Check again")}
+              <a className="btn btn-text" href="https://dash.cloudflare.com/" target="_blank" rel="noopener noreferrer">
+                Open in Cloudflare
+              </a>
+            </>
+          }
+        >
+          {problems
+            ? `${sentence(problems)}${project.dns_checked_at ? ` (last check: ${longDate(project.dns_checked_at)})` : ""}.`
+            : "An earlier check found records missing or wrong; the last check could not look every record up."}{" "}
+          {receivingBroken
+            ? "Mail for this domain may not reach Kite."
+            : project.receiving_status === "working"
+              ? "Receiving records were in place at the last check."
+              : ""}
+          {sendingBroken && " Sending from this project may fail until the records are fixed."}
+        </Banner>
+      )}
+      <div className="table-wrap">
+        <table className="table table-stack">
+          <thead>
+            <tr>
+              <th scope="col" className="w-22">
+                Direction
+              </th>
+              <th scope="col">What Kite found</th>
+              <th scope="col" className="w-18">
+                Status
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            {(["receiving", "sending"] as const).map((purpose) => (
+              <tr key={purpose}>
+                <th scope="row" className="strong">
+                  {purpose === "receiving" ? "Receiving" : "Sending"}
+                </th>
+                <td>{foundText(project, purpose)}</td>
+                <td className="stack-end">
+                  <StatusChip status={purpose === "receiving" ? project.receiving_status : project.sending_status} />
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <p className="muted small">
+        {project.dns_checked_at ? `DNS last checked ${longDate(project.dns_checked_at)}. ` : "DNS not checked yet. "}
+        Kite looks the records up in public DNS. Whether mail really arrives shows only when it does: a DNS check cannot see routing rules.
+      </p>
+    </section>
   );
 }
 

@@ -2,6 +2,10 @@ import { type Actor, PERMISSIONS, type Permission, reachable, requireOwner } fro
 import type { Env } from "../env";
 import { badRequest, conflict, newId, normalizeAddress, notFound, now, splitAddress } from "../lib/util";
 import { all, first, marks, run } from "./db";
+import type { DnsCheck } from "./dns";
+
+/** A domain's receiving or sending state. Set only by the DNS check (`services/dns.ts`). */
+export type ProjectStatus = "unknown" | "working" | "broken";
 
 export interface Project {
   id: string;
@@ -9,9 +13,26 @@ export interface Project {
   domain: string;
   zone_id: string | null;
   color: string;
-  receiving_status: string;
-  sending_status: string;
+  receiving_status: ProjectStatus;
+  sending_status: ProjectStatus;
+  /** When the last DNS check that reached DNS ran; null before the first. */
+  dns_checked_at: string | null;
   created_at: string;
+}
+
+/** The row as stored: the last check's per-record detail is JSON, read only for one project's detail. */
+type ProjectRow = Project & { dns_checks: string | null };
+
+const toProject = ({ dns_checks: _detail, ...project }: ProjectRow): Project => project;
+
+function parseChecks(json: string | null): DnsCheck[] | null {
+  if (!json) return null;
+  try {
+    const value: unknown = JSON.parse(json);
+    return Array.isArray(value) ? (value as DnsCheck[]) : null;
+  } catch {
+    return null;
+  }
 }
 
 export interface Address {
@@ -27,31 +48,40 @@ const DOMAIN = /^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}
 const COLOR = /^#[0-9a-fA-F]{6}$/;
 const LOCAL = /^[a-z0-9._+-]{1,64}$/;
 
+export const isDomainName = (value: string): boolean => DOMAIN.test(value);
+
 export const fullAddress = (address: Address, project: Project): string =>
   address.local_part === "*" ? `*@${project.domain}` : `${address.local_part}@${project.domain}`;
 
 export async function listProjects(env: Env, actor: Actor): Promise<Project[]> {
-  if (actor.kind === "owner") return all<Project>(env.DB, "SELECT * FROM projects ORDER BY name");
+  if (actor.kind === "owner") return (await all<ProjectRow>(env.DB, "SELECT * FROM projects ORDER BY name")).map(toProject);
   const ids = [...actor.grants.keys()];
   if (!ids.length) return [];
-  return all<Project>(env.DB, `SELECT * FROM projects WHERE id IN (${marks(ids.length)}) ORDER BY name`, ...ids);
+  const rows = await all<ProjectRow>(env.DB, `SELECT * FROM projects WHERE id IN (${marks(ids.length)}) ORDER BY name`, ...ids);
+  return rows.map(toProject);
+}
+
+async function projectRow(env: Env, id: string): Promise<ProjectRow> {
+  const row = await first<ProjectRow>(env.DB, "SELECT * FROM projects WHERE id = ?", id);
+  if (!row) throw notFound("Project");
+  return row;
 }
 
 export async function getProject(env: Env, id: string): Promise<Project> {
-  const project = await first<Project>(env.DB, "SELECT * FROM projects WHERE id = ?", id);
-  if (!project) throw notFound("Project");
-  return project;
+  return toProject(await projectRow(env, id));
 }
 
 export interface ProjectDetail extends Project {
   addresses: Address[];
+  /** Per-record results of the last DNS check that reached DNS; null before the first. */
+  dns_checks: DnsCheck[] | null;
 }
 
 /** A project and its addresses. The owner sees any; an agent only a project it has a grant in. */
 export async function getProjectDetail(env: Env, actor: Actor, id: string): Promise<ProjectDetail> {
   if (actor.kind === "agent" && !actor.grants.has(id)) throw notFound("Project");
-  const project = await getProject(env, id);
-  return { ...project, addresses: await listAddresses(env, actor, id) };
+  const row = await projectRow(env, id);
+  return { ...toProject(row), addresses: await listAddresses(env, actor, id), dns_checks: parseChecks(row.dns_checks) };
 }
 
 /**
@@ -61,11 +91,11 @@ export async function getProjectDetail(env: Env, actor: Actor, id: string): Prom
 export async function resolveProject(env: Env, actor: Actor, ref: unknown): Promise<Project> {
   const value = typeof ref === "string" ? ref.trim() : "";
   if (!value) throw badRequest("Name a project by its id or its domain");
-  const project =
-    (await first<Project>(env.DB, "SELECT * FROM projects WHERE id = ?", value)) ??
-    (await first<Project>(env.DB, "SELECT * FROM projects WHERE domain = ?", value.toLowerCase()));
-  if (!project || (actor.kind === "agent" && !actor.grants.has(project.id))) throw notFound("Project");
-  return project;
+  const row =
+    (await first<ProjectRow>(env.DB, "SELECT * FROM projects WHERE id = ?", value)) ??
+    (await first<ProjectRow>(env.DB, "SELECT * FROM projects WHERE domain = ?", value.toLowerCase()));
+  if (!row || (actor.kind === "agent" && !actor.grants.has(row.id))) throw notFound("Project");
+  return toProject(row);
 }
 
 /** A project as an actor can use it: what it may do there and the addresses it may send as. */
@@ -131,21 +161,16 @@ export async function updateProject(
   input: { name?: unknown; color?: unknown; receiving_status?: unknown; sending_status?: unknown },
 ): Promise<Project> {
   requireOwner(actor);
+  // Statuses say what DNS showed, so only the DNS check writes them (checkProjectDns).
+  if (input.receiving_status !== undefined || input.sending_status !== undefined) {
+    throw badRequest("Receiving and sending status are set by the DNS check, not by hand");
+  }
   const project = await getProject(env, id);
   const name = input.name === undefined ? project.name : String(input.name ?? "").trim().slice(0, 80);
   const color = input.color === undefined ? project.color : String(input.color);
   if (!name) throw badRequest("A project needs a name");
   if (!COLOR.test(color)) throw badRequest("Colour must look like #1F4FD8");
-  const status = (value: unknown, current: string) => {
-    if (value === undefined) return current;
-    if (value !== "unknown" && value !== "working" && value !== "broken") throw badRequest("Unknown status");
-    return value;
-  };
-  await run(
-    env.DB,
-    "UPDATE projects SET name = ?, color = ?, receiving_status = ?, sending_status = ? WHERE id = ?",
-    name, color, status(input.receiving_status, project.receiving_status), status(input.sending_status, project.sending_status), id,
-  );
+  await run(env.DB, "UPDATE projects SET name = ?, color = ? WHERE id = ?", name, color, id);
   return getProject(env, id);
 }
 
@@ -229,8 +254,9 @@ export async function routeFor(
   recipient: string,
 ): Promise<{ project: Project; address: Address } | null> {
   const { local, domain } = splitAddress(recipient.trim().toLowerCase());
-  const project = await first<Project>(env.DB, "SELECT * FROM projects WHERE domain = ?", domain);
-  if (!project) return null;
+  const row = await first<ProjectRow>(env.DB, "SELECT * FROM projects WHERE domain = ?", domain);
+  if (!row) return null;
+  const project = toProject(row);
   const address =
     (await first<Address>(env.DB, "SELECT * FROM addresses WHERE project_id = ? AND local_part = ?", project.id, local)) ??
     (await first<Address>(env.DB, "SELECT * FROM addresses WHERE project_id = ? AND local_part = '*'", project.id));

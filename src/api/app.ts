@@ -13,6 +13,7 @@ import {
   updateAgent,
 } from "../services/agents";
 import { clearBounced, listBounced } from "../services/delivery";
+import { checkProjectDns } from "../services/dns";
 import {
   countMessages,
   getMessage,
@@ -50,7 +51,7 @@ import {
   previewUnsavedTemplate,
   updateTemplate,
 } from "../services/templates";
-import type { ApiError, SendResponse } from "./types";
+import type { ApiError, DnsCheckResponse, SendResponse } from "./types";
 
 type ApiEnv = { Bindings: Env; Variables: { actor: Actor } };
 type Ctx = Context<ApiEnv>;
@@ -179,6 +180,10 @@ api.patch("/projects/:id", async (c) =>
 api.delete("/projects/:id", async (c) => {
   await deleteProject(c.env, c.get("actor"), c.req.param("id"));
   return c.body(null, 204);
+});
+api.post("/projects/:id/dns-check", async (c) => {
+  const result: DnsCheckResponse = await checkProjectDns(c.env, c.get("actor"), c.req.param("id"));
+  return c.json(result);
 });
 api.post("/projects/:id/addresses", async (c) =>
   c.json({ address: await createAddress(c.env, c.get("actor"), c.req.param("id"), await body(c)) }, 201),

@@ -1,8 +1,9 @@
-import { type FormEvent, type ReactNode, useMemo, useState } from "react";
+import { type FormEvent, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router";
 import {
   useCreateProject,
   useDeleteProject,
+  useDnsCheck,
   useMessages,
   useProject,
   useProjects,
@@ -25,6 +26,7 @@ import { addressLabel, longDate } from "../../lib/format";
 import { useOwner } from "../../shell/AuthGate";
 import { PageHeader } from "../../shell/PageHeader";
 import { AddressModal } from "./AddressModal";
+import { DnsCheckSummary, DnsRecordTable, NotCheckedList } from "./dns";
 import { AddressTable } from "./ProjectsScreen";
 
 const STEPS = ["Domain, name and colour", "DNS records", "Addresses", "Send a test"] as const;
@@ -251,21 +253,21 @@ function StepOne({ project }: { project?: ProjectDetail }) {
   );
 }
 
-// ---- Step 2: DNS records. TODO(backend): there is no DNS check endpoint, so nothing is checked.
-
-function dnsRecords(domain: string) {
-  return [
-    { type: "MX", name: domain, purpose: "Receiving: mail for the domain reaches Cloudflare" },
-    { type: "TXT", name: domain, purpose: "Receiving: SPF" },
-    { type: "MX", name: `cf-bounce.${domain}`, purpose: "Sending: where bounces come back" },
-    { type: "TXT", name: `cf-bounce.${domain}`, purpose: "Sending: SPF for the bounce address" },
-    { type: "TXT", name: `cf-bounce._domainkey.${domain}`, purpose: "Sending: DKIM signature" },
-    { type: "TXT", name: `_dmarc.${domain}`, purpose: "Sending: DMARC policy" },
-  ];
-}
+// ---- Step 2: DNS records, looked up in public DNS when the step opens.
 
 function StepDns({ project }: { project: ProjectDetail }) {
   const navigate = useNavigate();
+  const check = useDnsCheck(project.id);
+  // Once per visit to the step. A ref, not state, so StrictMode's second effect run does not post again.
+  const started = useRef(false);
+  const { mutate } = check;
+  useEffect(() => {
+    if (started.current) return;
+    started.current = true;
+    mutate();
+  }, [mutate]);
+  const dns = check.data?.dns;
+
   return (
     <WizardFrame
       step={2}
@@ -281,49 +283,31 @@ function StepDns({ project }: { project: ProjectDetail }) {
       }
     >
       <section className="wizard-section-wide stack">
-        <div className="stack-tight">
-          <h2 className="section-title">DNS records</h2>
-          <p className="muted small measure">
-            Cloudflare adds these when the domain is set up for receiving and for sending. The domain must use Cloudflare DNS. Kite only
-            checks that they are in place.
-          </p>
+        <div className="spread align-end">
+          <div className="stack-tight measure">
+            <h2 className="section-title">DNS records</h2>
+            <p className="muted small">
+              Cloudflare adds these when the domain is set up for receiving and for sending. The domain must use Cloudflare DNS. Kite looks them
+              up in public DNS and only checks that they are in place.
+            </p>
+          </div>
+          <Button onClick={() => check.mutate()} busy={check.isPending}>
+            Check again
+          </Button>
         </div>
-        <div className="table-wrap">
-          <table className="table table-stack">
-            <thead>
-              <tr>
-                <th scope="col" className="w-10">
-                  Type
-                </th>
-                <th scope="col" className="w-38">
-                  Name
-                </th>
-                <th scope="col">What it is for</th>
-                <th scope="col" className="w-14">
-                  Status
-                </th>
-              </tr>
-            </thead>
-            <tbody>
-              {dnsRecords(project.domain).map((record) => (
-                <tr key={`${record.type} ${record.name}`}>
-                  <td>{record.type}</td>
-                  <th scope="row" className="mono break">
-                    {record.name}
-                  </th>
-                  <td>{record.purpose}</td>
-                  <td className="stack-end">
-                    <Chip tone="waiting">Not checked</Chip>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-        <Banner tone="info">
-          Kite cannot check DNS records yet, so nothing here is verified. Set the domain up for Email Routing and onboard it for Email
-          Sending in the Cloudflare dashboard. You can continue now and check later.
-        </Banner>
+        {check.isError && !dns && <Banner>{errorText(check.error)} Nothing was checked.</Banner>}
+        {check.isPending && !dns && <Skeleton lines={6} label="Checking DNS records" />}
+        {dns && (
+          <>
+            {check.isError && <Banner>{errorText(check.error)} The results below are from the previous check.</Banner>}
+            <DnsRecordTable checks={dns.checks} />
+            <DnsCheckSummary dns={dns} />
+            <p className="muted small measure">
+              Records in place are necessary, not proof: receiving is proven when the test message in step 4 arrives.
+            </p>
+            <NotCheckedList items={dns.not_checked} />
+          </>
+        )}
       </section>
     </WizardFrame>
   );

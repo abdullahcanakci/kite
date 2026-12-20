@@ -6,6 +6,7 @@
 import type { Permission } from "../auth/actor";
 import type { AgentKind, AgentView, AgentWithKey } from "../services/agents";
 import type { BouncedAddress } from "../services/delivery";
+import type { DnsCheckResult } from "../services/dns";
 import type { AuthorKind, MessageCounts, MessageDetail, MessageDirection, MessagePage } from "../services/messages";
 import type { OutboundResult } from "../services/outbound";
 import type { Address, Project, ProjectDetail } from "../services/projects";
@@ -14,6 +15,7 @@ import type { RenderedTemplate, Template } from "../services/templates";
 export type { AgentGrantView, AgentKind, AgentView, AgentWithKey, PermissionFlags } from "../services/agents";
 export type { Permission } from "../auth/actor";
 export type { BouncedAddress } from "../services/delivery";
+export type { DnsCheck, DnsCheckResult, DnsCheckStatus, DnsRecordType } from "../services/dns";
 export type {
   AttachmentInfo,
   AuthorKind,
@@ -26,7 +28,7 @@ export type {
   MessageSummary,
 } from "../services/messages";
 export type { OutboundResult } from "../services/outbound";
-export type { Address, Project, ProjectDetail } from "../services/projects";
+export type { Address, Project, ProjectDetail, ProjectStatus } from "../services/projects";
 export type { RenderedTemplate, Template } from "../services/templates";
 
 // ---- Errors
@@ -49,19 +51,16 @@ export type CountsResponse = MessageCounts;
 
 // ---- Projects and addresses
 
-export type ProjectStatus = "unknown" | "working" | "broken";
-
 export interface CreateProjectRequest {
   name?: string;
   domain: string;
   color?: string;
   zone_id?: string | null;
 }
+/** Statuses are not here: only the DNS check sets them, and a PATCH that names one is refused. */
 export interface UpdateProjectRequest {
   name?: string;
   color?: string;
-  receiving_status?: ProjectStatus;
-  sending_status?: ProjectStatus;
 }
 export interface ProjectListResponse {
   projects: Project[];
@@ -71,6 +70,14 @@ export interface ProjectResponse {
 }
 export interface ProjectDetailResponse {
   project: ProjectDetail;
+}
+/**
+ * POST /api/projects/:id/dns-check (no body): looks the project's records up in public DNS. `project`
+ * carries the stored statuses after the check; `dns` is this check's own result.
+ */
+export interface DnsCheckResponse {
+  project: ProjectDetail;
+  dns: DnsCheckResult;
 }
 
 export interface CreateAddressRequest {

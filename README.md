@@ -45,7 +45,8 @@ when Cloudflare accepted it, 502 with `sent: false` and an `error` when it did n
 | `GET /api/me` | `{ email }` of the signed-in owner |
 | `GET /api/counts` | `{ drafts_pending }`: agents' drafts waiting for approval, all projects |
 | `GET, POST /api/projects` | List, create |
-| `GET, PATCH, DELETE /api/projects/:id` | Read (with addresses), update, delete |
+| `GET, PATCH, DELETE /api/projects/:id` | Read (with addresses and the last DNS check), update name and colour, delete |
+| `POST /api/projects/:id/dns-check` | Look the project's records up in public DNS, store the statuses: `{ project, dns }` |
 | `POST /api/projects/:id/addresses`, `PATCH, DELETE /api/addresses/:id` | Addresses |
 | `GET /api/templates?project_id=` | List templates |
 | `POST /api/projects/:id/templates`, `GET, PATCH, DELETE /api/projects/:id/templates/:templateId` | Templates |
@@ -60,6 +61,19 @@ when Cloudflare accepted it, 502 with `sent: false` and an `error` when it did n
 | `GET, POST /api/agents`, `GET, PATCH, DELETE /api/agents/:id` | Agents; the key is in the create response only |
 | `POST /api/agents/:id/revoke`, `POST /api/agents/:id/rotate` | Revoke; issue a new key (shown once) |
 | `GET /api/projects/:id/bounced`, `DELETE /api/projects/:id/bounced/:address` | Bounced addresses |
+
+## DNS checks
+
+Kite checks a project's DNS by looking the records up itself, in public DNS, through Cloudflare's
+DNS-over-HTTPS resolver (`cloudflare-dns.com`). It needs no Cloudflare API token and no binding: the
+records Email Routing and Email Sending add are public. It looks up only names under the project's own
+domain: the apex MX and SPF and the `cf2024-1._domainkey` key (receiving), the `cf-bounce` MX and SPF
+and the `cf-bounce._domainkey` key (sending), and `_dmarc`. The result sets the project's receiving
+and sending status, which nothing else changes. A lookup that fails is "unknown" and leaves the stored
+status as it was. DNS cannot show whether Email Routing's rules deliver to this Worker, whether the
+domain is onboarded for Email Sending, or whether a DKIM key is the right one; a test message proves
+receiving. Details and sources: `docs/cloudflare-notes.md`, "DNS records". The check is owner-only,
+so there is no MCP tool for it.
 
 ## Panel
 

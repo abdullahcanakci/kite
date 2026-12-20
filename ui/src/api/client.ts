@@ -11,6 +11,7 @@ import type {
   CreateAddressRequest,
   CreateProjectRequest,
   CreateTemplateRequest,
+  DnsCheckResponse,
   DraftResponse,
   MeResponse,
   MessageListQuery,
@@ -131,6 +132,7 @@ export const api = {
   createProject: (body: CreateProjectRequest) => request<ProjectResponse>("POST", "/projects", { body }),
   updateProject: (id: string, body: UpdateProjectRequest) => request<ProjectResponse>("PATCH", `/projects/${enc(id)}`, { body }),
   deleteProject: (id: string) => request<void>("DELETE", `/projects/${enc(id)}`),
+  checkProjectDns: (id: string) => request<DnsCheckResponse>("POST", `/projects/${enc(id)}/dns-check`),
 
   createAddress: (projectId: string, body: CreateAddressRequest) =>
     request<AddressResponse>("POST", `/projects/${enc(projectId)}/addresses`, { body }),

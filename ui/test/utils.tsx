@@ -1,4 +1,5 @@
 import { render } from "@testing-library/react";
+import { type ReactNode, StrictMode } from "react";
 import { MemoryRouter } from "react-router";
 import { vi } from "vitest";
 import { AppRoutes, createQueryClient, Providers } from "../src/App";
@@ -50,11 +51,13 @@ export function mockApi(routes: Record<string, Handler | { status?: number; body
   return { calls, fetchMock };
 }
 
-/** The whole panel at `path`, with a fresh query cache. */
-export function renderApp(path: string) {
+/** The whole panel at `path`, with a fresh query cache. `strict` wraps it in StrictMode, as main.tsx does. */
+export function renderApp(path: string, { strict = false }: { strict?: boolean } = {}) {
   const client = createQueryClient();
   client.setDefaultOptions({ queries: { ...client.getDefaultOptions().queries, retry: false } });
+  const Wrap = strict ? StrictMode : ({ children }: { children: ReactNode }) => <>{children}</>;
   return render(
+    <Wrap>
     <Providers client={client}>
       <MemoryRouter initialEntries={[path]}>
         <AuthGate>
@@ -63,7 +66,8 @@ export function renderApp(path: string) {
           </AppShell>
         </AuthGate>
       </MemoryRouter>
-    </Providers>,
+    </Providers>
+    </Wrap>,
   );
 }
 
@@ -79,6 +83,7 @@ export const projectA: Project = {
   color: "#0B5E58",
   receiving_status: "unknown",
   sending_status: "unknown",
+  dns_checked_at: null,
   created_at: AT,
 };
 
@@ -97,6 +102,7 @@ export const address = (over: Partial<Address> = {}): Address => ({
 export const projectDetail = (over: Partial<ProjectDetail> = {}): ProjectDetail => ({
   ...projectA,
   addresses: [address(), address({ id: "a2", local_part: "*", can_send: 0, copy_to: "owner@kite.example" })],
+  dns_checks: null,
   ...over,
 });
 

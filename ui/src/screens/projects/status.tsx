@@ -2,9 +2,8 @@ import type { Project, ProjectStatus } from "../../api/types";
 import { Chip } from "../../components/Chip";
 
 /*
- * Domain status. The backend stores receiving_status and sending_status as "unknown", "working" or
- * "broken", but nothing sets them yet: Kite has no DNS check (TODO, backend). Until it does every
- * project shows "Not checked", and the UI never claims a domain works.
+ * Domain status: "unknown", "working" or "broken", stored by the DNS check (see dns.tsx) and by
+ * nothing else. "Working" means the required records were in place at the last check.
  */
 const asStatus = (value: string): ProjectStatus => (value === "working" || value === "broken" ? value : "unknown");
 
@@ -35,5 +34,3 @@ export function ProjectStatusChips({ project }: { project: Project }) {
     </>
   );
 }
-
-export const isBroken = (project: Project) => project.receiving_status === "broken" || project.sending_status === "broken";

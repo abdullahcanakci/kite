@@ -50,23 +50,26 @@ describe("createProject", () => {
 });
 
 describe("updateProject", () => {
-  it("changes name, colour and statuses", async () => {
+  it("changes name and colour", async () => {
     const { project } = await makeProject();
-    const updated = await updateProject(env, owner(), project.id, {
-      name: " Renamed ",
-      color: "#00aa00",
-      receiving_status: "working",
-      sending_status: "broken",
-    });
-    expect(updated).toMatchObject({ name: "Renamed", color: "#00aa00", receiving_status: "working", sending_status: "broken" });
+    const updated = await updateProject(env, owner(), project.id, { name: " Renamed ", color: "#00aa00" });
+    expect(updated).toMatchObject({ name: "Renamed", color: "#00aa00", receiving_status: "unknown", sending_status: "unknown" });
     expect(updated.domain).toBe(project.domain);
   });
 
-  it("rejects an empty name, an unknown status and a missing project", async () => {
+  // The statuses say what DNS showed; only checkProjectDns writes them (test/dns.test.ts).
+  it("refuses to set a status by hand, valid or not, and changes nothing", async () => {
+    const { project } = await makeProject();
+    for (const input of [{ receiving_status: "working" }, { sending_status: "broken" }, { name: "x", sending_status: "fine" }]) {
+      expect((await appError(updateProject(env, owner(), project.id, input))).status).toBe(400);
+    }
+    expect(await getProject(env, project.id)).toEqual(project);
+  });
+
+  it("rejects an empty name and a missing project", async () => {
     const { project } = await makeProject();
     expect((await appError(updateProject(env, owner(), project.id, { name: "  " }))).status).toBe(400);
     expect((await appError(updateProject(env, owner(), project.id, { name: null }))).status).toBe(400);
-    expect((await appError(updateProject(env, owner(), project.id, { sending_status: "fine" }))).status).toBe(400);
     expect((await appError(updateProject(env, owner(), crypto.randomUUID(), { name: "x" }))).status).toBe(404);
   });
 
