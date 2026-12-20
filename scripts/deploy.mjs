@@ -106,8 +106,10 @@ export function validateEnv(env) {
   if (env.KITE_SETUP_API_TOKEN !== undefined) {
     warnings.push("KITE_SETUP_API_TOKEN in .env is not used. Set Kite's setup token with `npx wrangler secret put CLOUDFLARE_API_TOKEN --config wrangler.local.jsonc` and remove it from .env.");
   }
+  // An error, not a warning: without it `wrangler dev` (when there is no .dev.vars) loads .env
+  // into the local Worker, where a deploy token would act as Kite's setup token.
   if (env.CLOUDFLARE_LOAD_DEV_VARS_FROM_DOT_ENV !== "false") {
-    warnings.push("Add CLOUDFLARE_LOAD_DEV_VARS_FROM_DOT_ENV=false to .env (see .env.example), or `wrangler dev` without a .dev.vars file loads this .env into the local Worker, deploy token included.");
+    errors.push("CLOUDFLARE_LOAD_DEV_VARS_FROM_DOT_ENV=false is missing from .env (see .env.example). Without it `wrangler dev` loads .env into the local Worker, deploy token included.");
   }
   return { values, errors, warnings };
 }
@@ -370,6 +372,8 @@ function printPlan(log, values) {
   log(`  1. write ${LOCAL_FILE} (Worker "${values.KITE_WORKER_NAME}" on https://${values.KITE_HOSTNAME}, workers.dev and preview URLs off)`);
   deploySteps(values).forEach((s, i) => log(`  ${i + 2}. ${s.title}: ${display(s)}${s.kind === "ensure-queue" ? `, then ${show(s.create)} if missing` : ""}`));
   log(`  Resources: D1 "${values.KITE_D1_DATABASE}", R2 "${values.KITE_R2_BUCKET}", queue "${values.KITE_EVENTS_QUEUE}" (created when missing, reused when present).`);
+  log(`  Before deploying: ${values.KITE_HOSTNAME} must not have a CNAME record (a Custom Domain cannot be created on one),`);
+  log("  and its zone must be active in this account. Wrangler asks before replacing any other existing record.");
 }
 
 function checklist(log, values) {
@@ -380,6 +384,8 @@ function checklist(log, values) {
   log(`  curl -sI https://${host}/api/me    # 302 to Access as well`);
   log(`  curl -s -X POST https://${host}/mcp -H 'content-type: application/json' -d '{}'`);
   log("                                     # 401 with Kite's JSON error: /mcp is public and wants an agent key");
+  log(`  Dashboard › Workers & Pages › ${values.KITE_WORKER_NAME} › Settings › Domains & Routes: only ${host},`);
+  log("  with workers.dev and Preview URLs off. A workers.dev address would not be behind Access.");
   log("");
   log("Next:");
   log("  - Open the panel in a browser and sign in through Access.");

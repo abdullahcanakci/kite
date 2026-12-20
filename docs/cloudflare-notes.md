@@ -248,7 +248,10 @@ without an account), **INFERRED** (our reading).
   override them the next time you deploy", unless `keep_vars = true`; `--keep-vars` says "secrets
   are never deleted by deployments". DOCUMENTED. Kite keeps the default (`keep_vars` unset): the
   generated config is the source of truth for vars, and the setup token is a secret, so a deploy
-  never removes it. A var and a secret cannot share a name (INFERRED): set `ACCESS_*` only as vars.
+  never removes it. "Deploying a variable with the same name as an existing secret does not fail.
+  The variable replaces the secret, and the secret is deleted." DOCUMENTED (workers/configuration/
+  secrets). So no var may be named `CLOUDFLARE_API_TOKEN`: the generator refuses token-like var
+  names, and a test checks it.
 - Paths: `assets.directory` "must be a path relative to your Wrangler configuration file";
   `migrations_pattern` is relative to the config file. DOCUMENTED. The docs do not say it for `main`
   or `migrations_dir`. SEEN LOCALLY (wrangler 4.176.0): with the config copied into a subfolder,
@@ -262,7 +265,11 @@ without an account), **INFERRED** (our reading).
 - The top-level `addresses` key lets wrangler manage Email Routing rules for the Worker on each
   deploy. DOCUMENTED. Kite does not use it (it creates rules through the API, per address); with
   the key absent wrangler does nothing to Email Routing. SOURCE (`applyEmailRoutingAddresses`
-  returns when `addresses` is undefined).
+  returns when `addresses` is undefined). Using both would give the rules two managers that undo
+  each other's changes.
+- The docs show `send_email` with `"remote": true`; Kite's binding leaves it out, so `wrangler dev`
+  keeps simulating sends locally (logged, written to a temp file) instead of possibly sending real
+  mail. INFERRED: what `remote` changes in local dev is not checked here.
 
 ### Automatic provisioning
 
@@ -312,7 +319,8 @@ wrangler.local.jsonc`) or the whole `npm run deploy`. INFERRED trade-off, our ch
   DOCUMENTED), unless `CLOUDFLARE_LOAD_DEV_VARS_FROM_DOT_ENV` is `false` (SOURCE). SEEN LOCALLY:
   without that line `wrangler dev` listed `KITE_HOSTNAME`, `ACCESS_*` and `CLOUDFLARE_ACCOUNT_ID`
   from `.env` as local secrets; with `CLOUDFLARE_LOAD_DEV_VARS_FROM_DOT_ENV=false` in `.env` itself it
-  listed none. `.env.example` carries the line, `deploy:check` warns without it, and
+  listed none. `.env.example` carries the line, `deploy:check` and `deploy:config` refuse a `.env`
+  without it, and
   `vitest.config.ts` sets it in `process.env`, because `@cloudflare/vitest-plugin` loaded `.env` into
   the test Worker too (SEEN LOCALLY: a setup test failed with a `.env` present) and does not read the
   line from the file.
@@ -372,17 +380,19 @@ wrangler.local.jsonc`) or the whole `npm run deploy`. INFERRED trade-off, our ch
 In rough order of likelihood to fail:
 
 1. The Custom Domain attaches and gets a certificate (a few minutes); a host with an existing
-   CNAME is refused.
-2. A deploy token from the "Edit Cloudflare Workers" template plus D1 and Queues can provision and
+   CNAME is refused (DOCUMENTED), so check the host has none first.
+2. `workers_dev: false` and `preview_urls: false` leave no workers.dev or preview address on the
+   Worker (SOURCE says the deploy turns them off; check the Worker's Domains & Routes).
+3. A deploy token from the "Edit Cloudflare Workers" template plus D1 and Queues can provision and
    attach the Custom Domain (or use `wrangler login`).
-3. `wrangler queues info` reports a missing queue with "does not exist", which the script matches
+4. `wrangler queues info` reports a missing queue with "does not exist", which the script matches
    to decide to create it.
-4. Provisioning creates the D1 database and R2 bucket with the configured names, and re-runs find
+5. Provisioning creates the D1 database and R2 bucket with the configured names, and re-runs find
    them by name.
-5. `d1 migrations apply DB --remote` works by name with no `database_id` in the config.
-6. With `/mcp` as a public path override, `POST /mcp` reaches the Worker (401 JSON from Kite) while
+6. `d1 migrations apply DB --remote` works by name with no `database_id` in the config.
+7. With `/mcp` as a public path override, `POST /mcp` reaches the Worker (401 JSON from Kite) while
    `/` and `/api/me` redirect to Access.
-7. Then the lists under "Setup automation" and "Static assets" in this file.
+8. Then the lists under "Setup automation" and "Static assets" in this file.
 
 ## Static assets (the panel)
 

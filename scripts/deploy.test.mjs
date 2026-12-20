@@ -89,11 +89,20 @@ describe("validateEnv", () => {
     assert.deepEqual(errors, []);
   });
 
-  test("warns about a setup token in .env and a missing dev-vars switch, without echoing values", () => {
+  test("warns about a setup token in .env without echoing it", () => {
     const secret = "super-secret-value";
-    const { warnings } = validateEnv({ ...VALID, CLOUDFLARE_LOAD_DEV_VARS_FROM_DOT_ENV: undefined, KITE_SETUP_API_TOKEN: secret });
-    assert.equal(warnings.length, 2);
-    assert.ok(warnings.every((w) => !w.includes(secret)));
+    const { warnings, errors } = validateEnv({ ...VALID, KITE_SETUP_API_TOKEN: secret });
+    assert.deepEqual(errors, []);
+    assert.equal(warnings.length, 1);
+    assert.ok(!warnings[0].includes(secret));
+  });
+
+  test("refuses a .env without the switch that keeps wrangler dev from loading it", () => {
+    const { CLOUDFLARE_LOAD_DEV_VARS_FROM_DOT_ENV: _, ...rest } = VALID;
+    for (const env of [rest, { ...VALID, CLOUDFLARE_LOAD_DEV_VARS_FROM_DOT_ENV: "true" }]) {
+      const { errors } = validateEnv(env);
+      assert.ok(errors.some((e) => e.startsWith("CLOUDFLARE_LOAD_DEV_VARS_FROM_DOT_ENV")));
+    }
   });
 });
 
@@ -149,7 +158,10 @@ describe("buildLocalConfig", () => {
     const secretish = { ...VALID, CLOUDFLARE_API_TOKEN: "deploy-token-value", KITE_SETUP_API_TOKEN: "setup-token-value" };
     const t = template();
     t.vars = { DEV_OWNER_EMAIL: "owner@kite.example" };
-    const text = JSON.stringify(buildLocalConfig(t, validateEnv(secretish).values));
+    const config = buildLocalConfig(t, validateEnv(secretish).values);
+    // A var named like a secret would replace and delete that secret on deploy.
+    assert.equal("CLOUDFLARE_API_TOKEN" in config.vars, false);
+    const text = JSON.stringify(config);
     assert.ok(!text.includes("token-value"));
     assert.ok(!/TOKEN|DEV_OWNER_EMAIL/.test(text));
   });
@@ -264,6 +276,7 @@ describe("check, config and deploy", () => {
     const text = out.join("\n");
     assert.match(text, /npm run deploy` will/);
     assert.match(text, /npx wrangler deploy --config wrangler\.local\.jsonc/);
+    assert.match(text, /must not have a CNAME record/);
   });
 
   test("check refuses an old Node", async () => {
@@ -299,6 +312,7 @@ describe("check, config and deploy", () => {
     assert.match(text, /curl -sI https:\/\/mail\.example\.com\//);
     assert.match(text, /curl -s -X POST https:\/\/mail\.example\.com\/mcp/);
     assert.match(text, /wrangler secret put CLOUDFLARE_API_TOKEN --config wrangler\.local\.jsonc/);
+    assert.match(text, /workers\.dev and Preview URLs off/);
   });
 
   test("deploy creates the queue when it does not exist", async () => {

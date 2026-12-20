@@ -11,7 +11,8 @@ deploy: things not yet verified" below before you start.
 ## Requirements
 
 - A Cloudflare account, with the domain for Kite's own host (say `mail.example.com`) as an active
-  zone on Cloudflare DNS. Each project's domain must also be a zone on Cloudflare DNS: Email Service
+  zone on Cloudflare DNS. The host itself must not have a CNAME record: Cloudflare cannot create a
+  Custom Domain on one. Any other existing record is replaced after wrangler asks. Each project's domain must also be a zone on Cloudflare DNS: Email Service
   requires it.
 - Plan. Email Routing, Email Sending and Queues all work on Workers Free, but on Free, Email Sending
   sends only to verified destination addresses in your account. To send to anyone else you need
@@ -61,8 +62,9 @@ cp .env.example .env
 Fill in `KITE_HOSTNAME`, `ACCESS_TEAM_DOMAIN`, `ACCESS_AUD` and `CLOUDFLARE_ACCOUNT_ID` (dashboard
 › Account home › Account ID). Each key is explained in `.env.example`. The optional names (Worker,
 D1 database, R2 bucket, queue) have defaults; change them only before the first deploy. `.env`
-is gitignored. Leave the `CLOUDFLARE_LOAD_DEV_VARS_FROM_DOT_ENV=false` line in. Without it,
-`wrangler dev` loads this file into the local Worker.
+is gitignored. Keep the `CLOUDFLARE_LOAD_DEV_VARS_FROM_DOT_ENV=false` line; the deploy refuses
+to run without it. Without it, `wrangler dev` (when you have no `.dev.vars`) would load this file
+into your local Worker, and a deploy token in it would act there as Kite's setup token.
 
 ### 4. Log wrangler in
 
@@ -127,7 +129,9 @@ curl -s -X POST https://mail.example.com/mcp -H 'content-type: application/json'
                                             # 401 with Kite's JSON error: /mcp wants an agent key
 ```
 
-Then open the panel in a browser and sign in.
+Then open the panel in a browser and sign in. In the dashboard, Workers & Pages › `kite` ›
+Settings › Domains & Routes should list only your host, with workers.dev and Preview URLs off:
+Access guards only your host.
 
 ### 7. Optional: Kite's setup token
 
@@ -184,7 +188,8 @@ When a step fails, or without a token, do that step by hand for the domain:
   ```
 
 Then run the project's DNS check in the panel and send a test message to one of its addresses.
-A message arriving is the only proof that receiving works.
+A message arriving is the only proof that receiving works. An address's "Also send a copy to" forwards each
+message on, which Cloudflare allows only to a verified destination address in your account.
 
 ### 9. Connect an agent
 
@@ -277,7 +282,7 @@ npm run ui:build
 Drawn from `docs/cloudflare-notes.md`, most likely to fail first:
 
 1. The Custom Domain attaches and gets its certificate. A host with an existing CNAME record is
-   refused.
+   refused. workers.dev and preview addresses end up off.
 2. A deploy token (template plus D1 and Queues) is enough. If not, use `wrangler login`.
 3. The queue step reads "does not exist" from `wrangler queues info` to decide to create the queue.
 4. Wrangler creates the D1 database and R2 bucket with your names, finds them by name on re-runs,
