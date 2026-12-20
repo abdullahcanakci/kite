@@ -4,7 +4,9 @@
  * JetBrains Mono. They are named first here but NOT loaded (no third-party font CDN); the system
  * stack is what most people will see until self-hosting the fonts is decided.
  */
+/* Form controls and scrollbars follow the theme. */
 :root {
+  color-scheme: light dark;
   /* Colour. The accent is the logo's orange (#fb7133) darkened until white text on it passes
      WCAG AA (5.2:1); the logo itself keeps the brighter orange. Danger is a red, so it cannot be
      mistaken for the accent. */
@@ -22,6 +24,12 @@
   --c-selected: #fff3ec;
   --c-danger: #b42318;
   --c-on-dark: #ffffff;
+  /* Text on a filled background. Separate tokens, because the dark theme flips some of them. */
+  --c-on-ink: #ffffff;
+  --c-on-accent: #ffffff;
+  --c-on-danger: #ffffff;
+  --c-danger-strong: #912018;
+  --c-warn: #b45309;
   --c-scrim: rgba(22, 24, 29, 0.55);
   --c-focus: #c2410c;
 
@@ -92,5 +100,34 @@
 @media (prefers-reduced-motion: reduce) {
   :root {
     --dur: 0ms;
+  }
+}
+
+/* ---- Dark theme: follows the device setting. Message HTML keeps its own light page inside the
+   sandboxed frame, because mail is written for a white background. */
+@media (prefers-color-scheme: dark) {
+  :root {
+    --c-ink: #ecedea;
+    --c-muted: #a3a8af;
+    --c-bg: #121315;
+    --c-surface: #1a1c1f;
+    --c-surface-2: #202226;
+    --c-line: #2f3237;
+    --c-line-soft: #26282c;
+    --c-control-border: #454950;
+    /* The logo's own orange: bright enough to read as text on the dark surfaces (6.6:1), so
+       filled buttons carry dark text instead of white. */
+    --c-accent: #fb7133;
+    --c-accent-strong: #ff8b55;
+    --c-accent-tint: #3b2012;
+    --c-selected: #2a1b12;
+    --c-danger: #f97066;
+    --c-danger-strong: #fda29b;
+    --c-warn: #f59e0b;
+    --c-on-ink: #16181d;
+    --c-on-accent: #1c0d05;
+    --c-on-danger: #2a0a07;
+    --c-scrim: rgba(0, 0, 0, 0.65);
+    --c-focus: #fb7133;
   }
 }

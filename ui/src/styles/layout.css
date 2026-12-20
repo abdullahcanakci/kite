@@ -24,7 +24,7 @@
   padding: var(--sp-3) var(--sp-5);
   border-radius: var(--r-control);
   background: var(--c-ink);
-  color: var(--c-on-dark);
+  color: var(--c-on-ink);
 }
 
 .skip-link:focus {
@@ -107,7 +107,7 @@
   padding: 0 var(--sp-1);
   border-radius: var(--r-pill);
   background: var(--c-accent);
-  color: var(--c-on-dark);
+  color: var(--c-on-accent);
   font-size: var(--fs-tiny);
   line-height: 16px;
   text-align: center;
@@ -129,7 +129,7 @@
   margin-top: auto;
   border-radius: var(--r-pill);
   background: var(--c-ink);
-  color: var(--c-on-dark);
+  color: var(--c-on-ink);
   font-size: var(--fs-small);
   font-weight: 600;
 }

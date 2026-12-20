@@ -31,7 +31,7 @@
 
 .btn-filled {
   background: var(--c-accent);
-  color: var(--c-on-dark);
+  color: var(--c-on-accent);
   font-weight: 600;
 }
 
@@ -41,12 +41,12 @@
 
 .btn-danger {
   background: var(--c-danger);
-  color: var(--c-on-dark);
+  color: var(--c-on-danger);
   font-weight: 600;
 }
 
 .btn-danger:not(:disabled):hover {
-  background: #6e2e08;
+  background: var(--c-danger-strong);
 }
 
 .btn-text,
@@ -227,7 +227,7 @@ select.control {
 
 .segmented button[aria-pressed="true"] {
   background: var(--c-ink);
-  color: var(--c-on-dark);
+  color: var(--c-on-ink);
 }
 
 .segmented-full {
@@ -259,7 +259,7 @@ select.control {
 .chip-solid {
   border-color: var(--c-ink);
   background: var(--c-ink);
-  color: var(--c-on-dark);
+  color: var(--c-on-ink);
 }
 
 .chip-waiting {
@@ -269,7 +269,7 @@ select.control {
 .chip-danger {
   border-color: var(--c-danger);
   background: var(--c-danger);
-  color: var(--c-on-dark);
+  color: var(--c-on-danger);
 }
 
 .project-dot {
@@ -307,7 +307,7 @@ select.control {
 .pill[aria-pressed="true"] {
   border-color: var(--c-ink);
   background: var(--c-ink);
-  color: var(--c-on-dark);
+  color: var(--c-on-ink);
 }
 
 @media (max-width: 640px) {
@@ -391,7 +391,7 @@ select.control {
 }
 
 .banner-warning {
-  border-left: 3px solid #b45309;
+  border-left: 3px solid var(--c-warn);
 }
 
 .banner-title {
@@ -657,7 +657,7 @@ select.control {
   padding: var(--sp-4) var(--sp-4) var(--sp-4) var(--sp-7);
   border-radius: var(--r-control);
   background: var(--c-ink);
-  color: var(--c-on-dark);
+  color: var(--c-on-ink);
   box-shadow: var(--shadow-menu);
   font-size: var(--fs-control);
   pointer-events: auto;

@@ -431,7 +431,7 @@
 .step-done .step-number {
   border-color: var(--c-ink);
   background: var(--c-ink);
-  color: var(--c-on-dark);
+  color: var(--c-on-ink);
 }
 
 .steps-bar {
