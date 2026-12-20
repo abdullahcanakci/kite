@@ -42,6 +42,7 @@ import {
   updateAddress,
   updateProject,
 } from "../services/projects";
+import { listZones, runSetup, setupAvailability, setupStatus } from "../services/setup";
 import {
   createTemplate,
   deleteTemplate,
@@ -51,7 +52,15 @@ import {
   previewUnsavedTemplate,
   updateTemplate,
 } from "../services/templates";
-import type { ApiError, DnsCheckResponse, SendResponse } from "./types";
+import type {
+  ApiError,
+  DnsCheckResponse,
+  ProjectSetupResponse,
+  RunSetupResponse,
+  SendResponse,
+  SetupAvailabilityResponse,
+  ZoneListResponse,
+} from "./types";
 
 type ApiEnv = { Bindings: Env; Variables: { actor: Actor } };
 type Ctx = Context<ApiEnv>;
@@ -185,6 +194,26 @@ api.post("/projects/:id/dns-check", async (c) => {
   const result: DnsCheckResponse = await checkProjectDns(c.env, c.get("actor"), c.req.param("id"));
   return c.json(result);
 });
+
+// ---- Cloudflare setup (owner only; no MCP tool)
+
+api.get("/setup", (c) => {
+  const result: SetupAvailabilityResponse = setupAvailability(c.env, c.get("actor"));
+  return c.json(result);
+});
+api.get("/zones", async (c) => {
+  const result: ZoneListResponse = await listZones(c.env, c.get("actor"));
+  return c.json(result);
+});
+api.get("/projects/:id/setup", async (c) => {
+  const result: ProjectSetupResponse = { setup: await setupStatus(c.env, c.get("actor"), c.req.param("id")) };
+  return c.json(result);
+});
+api.post("/projects/:id/setup", async (c) => {
+  const result: RunSetupResponse = await runSetup(c.env, c.get("actor"), c.req.param("id"), await body(c));
+  return c.json(result);
+});
+
 api.post("/projects/:id/addresses", async (c) =>
   c.json({ address: await createAddress(c.env, c.get("actor"), c.req.param("id"), await body(c)) }, 201),
 );

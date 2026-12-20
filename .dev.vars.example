@@ -4,3 +4,10 @@ ACCESS_AUD=replace-with-the-access-application-aud-tag
 # Local development only: act as this owner on localhost when Access is not configured.
 # Leave ACCESS_TEAM_DOMAIN and ACCESS_AUD empty to use it.
 DEV_OWNER_EMAIL=owner@kite.example
+# Optional: Cloudflare setup automation (README, "Cloudflare setup automation"). Without the token
+# and the account id the panel shows the manual steps. In production set the token with
+# `wrangler secret put CLOUDFLARE_API_TOKEN`, never in a file you commit.
+# CLOUDFLARE_API_TOKEN=
+# CLOUDFLARE_ACCOUNT_ID=
+# KITE_WORKER_NAME=kite
+# KITE_EVENTS_QUEUE=kite-email-events

@@ -47,7 +47,10 @@ when Cloudflare accepted it, 502 with `sent: false` and an `error` when it did n
 | `GET, POST /api/projects` | List, create |
 | `GET, PATCH, DELETE /api/projects/:id` | Read (with addresses and the last DNS check), update name and colour, delete |
 | `POST /api/projects/:id/dns-check` | Look the project's records up in public DNS, store the statuses: `{ project, dns }` |
-| `POST /api/projects/:id/addresses`, `PATCH, DELETE /api/addresses/:id` | Addresses |
+| `GET /api/setup` | `{ available, missing }`: whether Cloudflare setup automation is configured (`missing` names variables, never values) |
+| `GET /api/zones` | `{ available, zones }`: the account's zones for the domain picker, each with the `project_id` that uses it |
+| `GET, POST /api/projects/:id/setup` | The last setup result; run setup (`{ steps?, confirm_catch_all? }`): `{ setup, project, dns }` |
+| `POST /api/projects/:id/addresses`, `PATCH, DELETE /api/addresses/:id` | Addresses. With automation each has a routing rule; a catch-all needs `confirm_catch_all: true`; a rule Cloudflare will not remove makes the delete a 502 and keeps the address |
 | `GET /api/templates?project_id=` | List templates |
 | `POST /api/projects/:id/templates`, `GET, PATCH, DELETE /api/projects/:id/templates/:templateId` | Templates |
 | `POST /api/projects/:id/templates/:templateId/render` | Preview with `{ variables, use_samples? }` |
@@ -74,6 +77,70 @@ status as it was. DNS cannot show whether Email Routing's rules deliver to this 
 domain is onboarded for Email Sending, or whether a DKIM key is the right one; a test message proves
 receiving. Details and sources: `docs/cloudflare-notes.md`, "DNS records". The check is owner-only,
 so there is no MCP tool for it.
+
+## Cloudflare setup automation
+
+Optional. With an API token stored as a Worker secret, Kite sets a project's domain up in Cloudflare
+itself when you add the project: the panel then picks the domain from your zones and shows each
+step's result. Without the token, every part of it reports "not available" and the panel shows the
+manual steps instead, exactly as before. The code is `src/services/setup.ts` and
+`src/services/routing.ts`, over a small client with a fixed host (`src/lib/cloudflare.ts`).
+
+**What a run does.** Each step reads first and writes only what is missing, so running it again
+changes nothing. Each step reports `done`, `skipped`, `failed` (with Cloudflare's message, token
+removed), `needs_action` (with what to do) or `unavailable`.
+
+1. **Zone.** Finds the active zone named exactly the project's domain in `CLOUDFLARE_ACCOUNT_ID`
+   and stores its id. A domain that is not a zone of its own is `needs_action`.
+2. **Email Routing.** Turns it on when it is off. If the domain already has MX records that are
+   not Cloudflare's (mail goes elsewhere today), Kite changes nothing and says so.
+3. **Routing rules.** One rule per address (`to` the address, action: the Worker named
+   `KITE_WORKER_NAME`), named `Kite: <address>`, its id stored on the address. Rules follow
+   addresses as you add and remove them. A rule that already handles an address and is not Kite's
+   is left alone and reported. The catch-all address maps to the zone's catch-all rule, which Kite
+   points at itself only with your confirmation (`confirm_catch_all: true`) and only when it is not
+   already on for something else; removing the address turns it off again. Rules are written only
+   after setup found the zone and turned Email Routing on. At most 8 addresses are tried per run
+   (on the Free plan a request may make 50 subrequests, D1 queries included); run again for more.
+4. **Email Sending.** Onboards the domain (or adopts it if it already is) and reads Cloudflare's
+   DNS status for it.
+5. **Delivery events.** Finds the queue `KITE_EVENTS_QUEUE` and makes sure one event subscription
+   sends this domain's sending events to it.
+
+After a run that found the zone, the DNS check runs too, so the stored receiving and sending
+statuses stay owned by it.
+
+**What Kite never does:** delete or overwrite DNS records, touch a routing rule it did not create,
+disable Email Routing, or remove Email Sending. Deleting a project removes only the rules Kite
+created for it (if Cloudflare refuses, nothing is deleted and you can try again). The token is never
+logged, returned, stored, or included in an error message. Only the owner can run setup; there is no
+MCP tool, and agents have no path to it.
+
+**Token permissions.** Create an account API token (Cloudflare dashboard, Manage account › API
+tokens) for the one account, with these permissions. Labels: DOCUMENTED in Cloudflare's API
+reference, or INFERRED (see `docs/cloudflare-notes.md`; none of this has been tried on a real
+account yet):
+
+| Permission (dashboard name) | Level | Used for | Source |
+| --- | --- | --- | --- |
+| Zone: Read | Zone | Find zones, the domain picker | DOCUMENTED |
+| Zone Settings: Edit | Zone | Email Routing status, turning it on | DOCUMENTED |
+| Email Routing Rules: Edit | Zone | Create, read and delete rules; the catch-all | DOCUMENTED |
+| Email Routing Account Rules Read (exact name and level unconfirmed) | Unknown | Listing a zone's rules, to find rules Kite did not create | The API reference names it for the list call, but it is absent from Cloudflare's permissions list: verify in the "Create token" screen. Without it the rules step fails and creates nothing |
+| Email Sending: Edit | Account | Onboarding the domain, its DNS status | DOCUMENTED |
+| Queues: Edit | Account | Finding the queue, the event subscription | DOCUMENTED |
+
+Scope the zone permissions to **All zones** of the account so new projects need no token change, or
+to specific zones if you prefer to edit the token per project. No DNS permission is needed: Kite
+never edits DNS records.
+
+```sh
+wrangler secret put CLOUDFLARE_API_TOKEN     # paste the token when asked
+```
+
+Set `CLOUDFLARE_ACCOUNT_ID` (32 hex characters) as a variable, and `KITE_WORKER_NAME` if the
+Worker is not deployed as `kite` (a Worker cannot read its own name, and rules name it).
+`KITE_EVENTS_QUEUE` defaults to `kite-email-events`, the queue in `wrangler.jsonc`.
 
 ## Panel
 

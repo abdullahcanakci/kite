@@ -139,6 +139,56 @@ on 2026-12-20.
   - A name with no records of the type answered `Status: 0` with no `Answer` field at all.
   - `example.com` publishes a null MX, `0 .` (RFC 7505), which Kite reports as "wrong".
 
+## Setup automation (REST API)
+
+Used by `src/services/setup.ts` and `src/services/routing.ts` through `src/lib/cloudflare.ts`
+(base `https://api.cloudflare.com/client/v4`, Bearer token, envelope `{ success, errors[], result,
+result_info }`). Re-checked on 2026-12-20 against the API reference pages, the Email Service domains and
+event-subscriptions pages and the Workers and API limits pages
+(`developers.cloudflare.com/api/<path>/index.md`, which carry a future-dated `version:
+"2027-04-01.air"` header) and against wrangler 4.176.0's bundled source. Nothing here has been
+called on a real account. Labels: **DOCUMENTED** (Cloudflare docs or API reference), **SOURCE**
+(wrangler's code, not docs), **INFERRED** (our reading).
+
+| Step | Calls | Label |
+| --- | --- | --- |
+| Zones | `GET /zones?name=&account.id=` and paginated `GET /zones?account.id=&page=&per_page=50`; `result[]` id, name, status; `result_info.total_pages` | DOCUMENTED |
+| Routing status | `GET /zones/{zone}/email/routing`: `enabled`, `status` (`ready`, `unconfigured`, `misconfigured`, `misconfigured/locked`, `unlocked`) | DOCUMENTED |
+| Turn routing on | `POST /zones/{zone}/email/routing/dns` `{ name }`: "Add and lock the necessary MX and SPF records" | DOCUMENTED. Wrangler calls `/email/routing/enable` instead (SOURCE); Kite uses the documented path |
+| Foreign MX | Error `2008` "Non-Cloudflare MX records exist" | DOCUMENTED on the Email Service domains page only; the API reference documents only a 403. Kite decides `needs_action` from public DNS before asking; any refusal of the enable call is `failed` with Cloudflare's message (2008 only selects the hint) |
+| List rules | `GET /zones/{zone}/email/routing/rules?page=&per_page=50` | DOCUMENTED (`api/email-routing/rules/methods/list-account/`); permission named `Email Routing Account Rules Read`, absent from the permissions page. Used only to look for existing rules before creating one; stored rules are read by id |
+| Create / get / delete rule | `POST /zones/{zone}/email/routing/rules`, `GET`/`DELETE .../rules/{id}`; body `{ name, enabled, matchers: [{ type: "literal", field: "to", value }], actions: [{ type: "worker", value: [script] }] }`; id is `id` (`tag` deprecated) | DOCUMENTED |
+| Worker action value | The Worker's script name | SOURCE (wrangler `ruleShapeForTarget`) and an example in the plan-account-rules reference (`value: ["my-worker"]`); not stated in the field docs |
+| Catch-all | `GET`/`PUT /zones/{zone}/email/routing/rules/catch_all`, matchers `[{ type: "all" }]`; cannot be created or deleted | DOCUMENTED (`api/email-routing/rules/catch-all/methods/get/` and `.../update/`; the `.../subresources/catch_alls/...` paths are 404). The reset body `{ enabled: false, actions: [{ type: "drop" }], matchers: [{ type: "all" }], name: "" }` is wrangler's (SOURCE) |
+| Sending domain | `GET`/`POST /zones/{zone}/email/sending/subdomains` (`{ name }`; id is `tag`), `GET .../{tag}`, `GET .../{tag}/dns/status` (`status`: `ready`, `unconfigured`, `unlocked`, `misconfigured`; `errors[].code` such as `mx.foreign`) | DOCUMENTED. That create adds the DNS records is INFERRED; the apex as `name` is SOURCE |
+| Queue id | `GET /accounts/{account}/queues?name=`: `queue_id`, `queue_name` | DOCUMENTED |
+| Event subscription | `GET`/`POST /accounts/{account}/event_subscriptions/subscriptions` (list filters by `queue_id`), `GET .../{id}`; `destination: { type: "queues.queue", queue_id }` | DOCUMENTED |
+| `email.sending` source | `{ type: "email.sending", zone_id, domain }` | SOURCE only (wrangler 4.176.0); not in the reference's source union |
+| Event names | `message.delivered`, `.deferred`, `.bounced`, `.failed`, `.rejected`, `.complained` | DOCUMENTED names; that `events` takes this short form is INFERRED |
+
+Limits that shape the code (DOCUMENTED, Workers limits and API limits pages, 2026-12-20): a Worker on
+the Free plan may make 50 subrequests per request (10,000 on Paid), and D1 queries count as
+subrequests as well as fetches. Setup therefore tries at most 8 addresses' rules per run and skips
+D1 writes that change nothing. The API allows 1200 requests per 5 minutes per token.
+
+### To verify on a real account
+
+- First: the event subscription body with `source.type: "email.sending"` is accepted (the least
+  certain call; a failure is a `failed` step whose hint gives the dashboard and wrangler alternative),
+  that `events` takes the short names, and whether events arrive for ordinary recipients (see
+  "Delivery events").
+- Turning Email Routing on through `POST .../email/routing/dns` works with a token that has Zone
+  Settings: Edit, and a domain with foreign MX is refused with code `2008` and no change.
+- Listing rules: which permission it really needs (`Email Routing Account Rules Read` is not on the
+  permissions page). Without it the rules step fails and creates nothing.
+- A rule created with `actions: [{ type: "worker", value: ["<script name>"] }]` delivers to the Worker
+  (compare with one `GET` of a rule made in the dashboard).
+- The catch-all `PUT` with a worker action, and the reset body, behave as wrangler assumes.
+- `POST .../email/sending/subdomains` with the zone apex as `name` onboards the apex and adds its
+  records; the id comes back as `tag`.
+- Whether a Worker can call `api.cloudflare.com` at all (nothing found against it; error 1024 is for
+  Cloudflare-owned IPs in general).
+
 ## Local development and tests
 
 - `wrangler dev`: POST a raw message (with a `Message-ID`) to

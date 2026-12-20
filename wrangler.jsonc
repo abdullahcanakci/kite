@@ -17,6 +17,11 @@
   // Vars, set with `wrangler secret put` or in .dev.vars for local runs (see .dev.vars.example):
   //   ACCESS_TEAM_DOMAIN  Cloudflare Access team domain, e.g. your-team.cloudflareaccess.com
   //   ACCESS_AUD          Audience (AUD) tag of the Access application that protects the panel
+  // Optional, for Cloudflare setup automation (README, "Cloudflare setup automation"):
+  //   CLOUDFLARE_API_TOKEN   secret: `wrangler secret put CLOUDFLARE_API_TOKEN`
+  //   CLOUDFLARE_ACCOUNT_ID  the account the project zones are in
+  //   KITE_WORKER_NAME       this Worker's name, which routing rules point at (default "kite")
+  //   KITE_EVENTS_QUEUE      the delivery events queue (default "kite-email-events")
   // Local development only:
   //   DEV_OWNER_EMAIL     act as this owner on localhost when Access is not configured
 

@@ -1124,3 +1124,26 @@
 .agents-table thead th:last-child {
   border-top-right-radius: var(--r-card);
 }
+
+/* ---- Cloudflare setup steps (step 2 and the project page) */
+.setup-steps li {
+  align-items: flex-start;
+}
+
+.setup-steps .chip {
+  flex: none;
+  min-width: 7.5em;
+  justify-content: center;
+}
+
+.setup-steps-compact {
+  gap: var(--sp-2);
+}
+
+.setup-step-text {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--sp-1);
+  min-width: 0;
+}

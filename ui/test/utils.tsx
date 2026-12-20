@@ -96,6 +96,9 @@ export const address = (over: Partial<Address> = {}): Address => ({
   can_send: 1,
   copy_to: null,
   created_at: AT,
+  routing_rule_id: null,
+  routing_rule_status: null,
+  routing_rule_detail: null,
   ...over,
 });
 

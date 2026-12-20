@@ -10,6 +10,7 @@ import type { DnsCheckResult } from "../services/dns";
 import type { AuthorKind, MessageCounts, MessageDetail, MessageDirection, MessagePage } from "../services/messages";
 import type { OutboundResult } from "../services/outbound";
 import type { Address, Project, ProjectDetail } from "../services/projects";
+import type { ProjectSetup, SetupAvailability, SetupRunResult, SetupStepKey, Zone } from "../services/setup";
 import type { RenderedTemplate, Template } from "../services/templates";
 
 export type { AgentGrantView, AgentKind, AgentView, AgentWithKey, PermissionFlags } from "../services/agents";
@@ -29,6 +30,7 @@ export type {
 } from "../services/messages";
 export type { OutboundResult } from "../services/outbound";
 export type { Address, Project, ProjectDetail, ProjectStatus } from "../services/projects";
+export type { ProjectSetup, SetupAvailability, SetupStatus, SetupStep, SetupStepKey, Zone } from "../services/setup";
 export type { RenderedTemplate, Template } from "../services/templates";
 
 // ---- Errors
@@ -85,14 +87,44 @@ export interface CreateAddressRequest {
   local_part: string;
   can_send?: boolean;
   copy_to?: string | null;
+  /**
+   * With setup automation, a catch-all ("*") points the domain's catch-all rule at Kite and takes all
+   * mail for the domain; it is refused (400 `confirm_catch_all`) unless this is true.
+   */
+  confirm_catch_all?: boolean;
 }
 export interface UpdateAddressRequest {
   can_send?: boolean;
   copy_to?: string | null;
+  /** As for create: lets a retried catch-all rule be set. */
+  confirm_catch_all?: boolean;
 }
 export interface AddressResponse {
   address: Address;
 }
+
+// ---- Cloudflare setup (owner only)
+
+/** GET /api/setup: whether setup automation is configured; `missing` names variables, never values. */
+export type SetupAvailabilityResponse = SetupAvailability;
+/** GET /api/zones: the account's zones for the domain picker; `available: false` and no zones without a token. */
+export interface ZoneListResponse {
+  available: boolean;
+  zones: Zone[];
+}
+/** GET /api/projects/:id/setup: the stored result of the last run. Makes no request to Cloudflare. */
+export interface ProjectSetupResponse {
+  setup: ProjectSetup;
+}
+/** POST /api/projects/:id/setup. */
+export interface RunSetupRequest {
+  /** Default: every step. */
+  steps?: SetupStepKey[];
+  /** Lets Kite point the domain's catch-all rule at Kite when the project has a "*" address. */
+  confirm_catch_all?: boolean;
+}
+/** `setup.steps` are this run's steps; `dns` is the DNS check that ran afterwards (null when the zone was not found). */
+export type RunSetupResponse = SetupRunResult;
 
 // ---- Templates
 

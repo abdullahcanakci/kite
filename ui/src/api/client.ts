@@ -20,6 +20,11 @@ import type {
   ProjectDetailResponse,
   ProjectListResponse,
   ProjectResponse,
+  ProjectSetupResponse,
+  RunSetupRequest,
+  RunSetupResponse,
+  SetupAvailabilityResponse,
+  ZoneListResponse,
   RenderTemplateRequest,
   RenderTemplateResponse,
   ResolveRequest,
@@ -133,6 +138,11 @@ export const api = {
   updateProject: (id: string, body: UpdateProjectRequest) => request<ProjectResponse>("PATCH", `/projects/${enc(id)}`, { body }),
   deleteProject: (id: string) => request<void>("DELETE", `/projects/${enc(id)}`),
   checkProjectDns: (id: string) => request<DnsCheckResponse>("POST", `/projects/${enc(id)}/dns-check`),
+
+  setupAvailability: () => request<SetupAvailabilityResponse>("GET", "/setup"),
+  listZones: () => request<ZoneListResponse>("GET", "/zones"),
+  getProjectSetup: (id: string) => request<ProjectSetupResponse>("GET", `/projects/${enc(id)}/setup`),
+  runSetup: (id: string, body: RunSetupRequest = {}) => request<RunSetupResponse>("POST", `/projects/${enc(id)}/setup`, { body }),
 
   createAddress: (projectId: string, body: CreateAddressRequest) =>
     request<AddressResponse>("POST", `/projects/${enc(projectId)}/addresses`, { body }),

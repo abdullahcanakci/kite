@@ -1,5 +1,5 @@
 import { type FormEvent, useId, useState } from "react";
-import { useCreateAddress, useDeleteAddress, useUpdateAddress } from "../../api/hooks";
+import { useCreateAddress, useDeleteAddress, useSetupAvailable, useUpdateAddress } from "../../api/hooks";
 import type { Address } from "../../api/types";
 import { Banner } from "../../components/Banner";
 import { Button } from "../../components/Button";
@@ -9,6 +9,7 @@ import { Modal } from "../../components/Modal";
 import { useToast } from "../../components/Toast";
 import { addressLabel } from "../../lib/format";
 import { errorText } from "../../lib/errors";
+import { RuleCell, ruleToast } from "./setup";
 
 interface AddressModalProps {
   projectId: string;
@@ -21,6 +22,9 @@ interface AddressModalProps {
 /**
  * Add or edit an address. The local part cannot change after creation (the API has no rename), so
  * editing shows it as text. A catch-all ("*") can never send.
+ *
+ * With Cloudflare setup automation, Kite also creates the address's routing rule. A catch-all then
+ * takes over all mail for the domain, so the owner confirms it first.
  */
 export function AddressModal({ projectId, domain, address, onClose }: AddressModalProps) {
   const editing = address !== undefined;
@@ -30,6 +34,10 @@ export function AddressModal({ projectId, domain, address, onClose }: AddressMod
   const [copyTo, setCopyTo] = useState(address?.copy_to ?? "");
   const [canSend, setCanSend] = useState(address ? address.can_send === 1 : true);
   const [confirmRemove, setConfirmRemove] = useState(false);
+  const [confirmCatchAll, setConfirmCatchAll] = useState(false);
+  const { available: automated } = useSetupAvailable();
+  // Kite would point the domain's catch-all rule at itself: on create, or when saving retries a rule not yet in place.
+  const needsCatchAllConfirm = automated && catchAll && (!editing || address.routing_rule_status !== "done");
   const notify = useToast();
   const formId = useId();
 
@@ -39,21 +47,48 @@ export function AddressModal({ projectId, domain, address, onClose }: AddressMod
   const saving = create.isPending || update.isPending;
   const error = create.error ?? update.error;
 
-  async function submit(event: FormEvent) {
-    event.preventDefault();
+  async function save(confirmed: boolean) {
     const copyValue = copy && copyTo.trim() ? copyTo.trim() : null;
+    const confirm = confirmed ? { confirm_catch_all: true } : {};
     if (editing) {
-      await update.mutateAsync({ id: address.id, body: { can_send: catchAll ? false : canSend, copy_to: copyValue } });
-      notify("Address saved");
+      const saved = await update.mutateAsync({ id: address.id, body: { can_send: catchAll ? false : canSend, copy_to: copyValue, ...confirm } });
+      notify(ruleToast(saved, "Address", "saved"));
     } else {
       const created = await create.mutateAsync({
         local_part: catchAll ? "*" : local.trim().toLowerCase(),
         can_send: catchAll ? false : canSend,
         copy_to: copyValue,
+        ...confirm,
       });
-      notify(`${addressLabel(created.local_part, domain)} added`);
+      notify(ruleToast(created, addressLabel(created.local_part, domain), "added"));
     }
     onClose();
+  }
+
+  function submit(event: FormEvent) {
+    event.preventDefault();
+    if (needsCatchAllConfirm) {
+      setConfirmCatchAll(true);
+      return;
+    }
+    void save(false).catch(() => {});
+  }
+
+  if (confirmCatchAll) {
+    return (
+      <ConfirmDialog
+        title={`Send all mail for ${domain} to Kite?`}
+        confirmLabel="Use the catch-all"
+        busy={saving}
+        error={error ? errorText(error) : null}
+        onCancel={() => setConfirmCatchAll(false)}
+        onConfirm={() => save(true)}
+      >
+        Kite turns on the catch-all routing rule of <span className="mono">{domain}</span> in Cloudflare and points it at Kite. Then every
+        address of the domain that has no rule of its own delivers to Kite, including addresses you never set up. Kite does this only if the
+        catch-all is not already on for something else.
+      </ConfirmDialog>
+    );
   }
 
   if (confirmRemove && address) {
@@ -67,11 +102,19 @@ export function AddressModal({ projectId, domain, address, onClose }: AddressMod
         onCancel={() => setConfirmRemove(false)}
         onConfirm={async () => {
           await remove.mutateAsync(address.id);
-          notify("Address removed");
+          notify(address.routing_rule_id ? "Address and its routing rule removed" : "Address removed");
           onClose();
         }}
       >
         Mail to this address stops reaching Kite, and agents can no longer send from it. Mail already received is kept.
+        {automated && address.routing_rule_id && (
+          <>
+            {" "}
+            {address.local_part === "*"
+              ? "Kite turns the domain's catch-all rule off again in Cloudflare."
+              : "Kite removes the routing rule it created for it in Cloudflare."}
+          </>
+        )}
       </ConfirmDialog>
     );
   }
@@ -94,14 +137,33 @@ export function AddressModal({ projectId, domain, address, onClose }: AddressMod
         </>
       }
     >
-      <form id={formId} className="stack" onSubmit={(event) => void submit(event).catch(() => {})}>
+      <form id={formId} className="stack" onSubmit={submit}>
         {editing ? (
-          <div className="field">
-            <span className="field-label">Address</span>
-            <span className="mono">{addressLabel(address.local_part, domain)}</span>
-          </div>
+          <>
+            <div className="field">
+              <span className="field-label">Address</span>
+              <span className="mono">{addressLabel(address.local_part, domain)}</span>
+            </div>
+            {address.routing_rule_status !== null && (
+              <div className="field">
+                <span className="field-label">Routing rule in Cloudflare</span>
+                <RuleCell address={address} />
+              </div>
+            )}
+          </>
         ) : (
-          <FieldShell label="Address" hint={catchAll ? "Every address of the domain that has no rule of its own." : undefined}>
+          <FieldShell
+            label="Address"
+            hint={
+              catchAll
+                ? automated
+                  ? "Every address of the domain that has no rule of its own. Kite asks before it takes over the domain's catch-all rule."
+                  : "Every address of the domain that has no rule of its own."
+                : automated
+                  ? "Kite creates a routing rule for it in Cloudflare."
+                  : undefined
+            }
+          >
             {({ id, describedBy }) => (
               <div className="address-input">
                 <input

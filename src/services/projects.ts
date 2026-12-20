@@ -1,8 +1,10 @@
 import { type Actor, PERMISSIONS, type Permission, reachable, requireOwner } from "../auth/actor";
 import type { Env } from "../env";
-import { badRequest, conflict, newId, normalizeAddress, notFound, now, splitAddress } from "../lib/util";
+import { CloudflareError, isCloudflareId } from "../lib/cloudflare";
+import { AppError, badRequest, conflict, newId, normalizeAddress, notFound, now, splitAddress } from "../lib/util";
 import { all, first, marks, run } from "./db";
 import type { DnsCheck } from "./dns";
+import { automation, type CloudflareDeps, removeAddressRule, type SetupStatus, syncAddressRule } from "./routing";
 
 /** A domain's receiving or sending state. Set only by the DNS check (`services/dns.ts`). */
 export type ProjectStatus = "unknown" | "working" | "broken";
@@ -20,10 +22,26 @@ export interface Project {
   created_at: string;
 }
 
-/** The row as stored: the last check's per-record detail is JSON, read only for one project's detail. */
-type ProjectRow = Project & { dns_checks: string | null };
+/**
+ * The row as stored: the last check's per-record detail is JSON, read only for one project's detail.
+ * The setup columns are read by services/setup.ts only and are not part of a Project.
+ */
+export type ProjectRow = Project & {
+  dns_checks: string | null;
+  sending_subdomain_id: string | null;
+  events_subscription_id: string | null;
+  setup_steps: string | null;
+  setup_at: string | null;
+};
 
-const toProject = ({ dns_checks: _detail, ...project }: ProjectRow): Project => project;
+const toProject = ({
+  dns_checks: _detail,
+  sending_subdomain_id: _subdomain,
+  events_subscription_id: _subscription,
+  setup_steps: _steps,
+  setup_at: _setupAt,
+  ...project
+}: ProjectRow): Project => project;
 
 function parseChecks(json: string | null): DnsCheck[] | null {
   if (!json) return null;
@@ -42,6 +60,12 @@ export interface Address {
   can_send: number;
   copy_to: string | null;
   created_at: string;
+  /** The Cloudflare routing rule Kite created for this address (services/routing.ts); null when none is Kite's. */
+  routing_rule_id: string | null;
+  /** The last rule sync's outcome; null when setup automation is off. */
+  routing_rule_status: SetupStatus | null;
+  /** What went wrong or what to do; scrubbed Cloudflare text. */
+  routing_rule_detail: string | null;
 }
 
 const DOMAIN = /^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
@@ -61,7 +85,18 @@ export async function listProjects(env: Env, actor: Actor): Promise<Project[]> {
   return rows.map(toProject);
 }
 
-async function projectRow(env: Env, id: string): Promise<ProjectRow> {
+/** Whether the last setup run found the zone and Email Routing on: only then do address changes write rules. */
+function routingReady(row: ProjectRow): boolean {
+  try {
+    const steps = JSON.parse(row.setup_steps ?? "[]") as { key?: string; status?: string }[];
+    const done = (key: string) => Array.isArray(steps) && steps.some((item) => item.key === key && item.status === "done");
+    return done("zone") && done("routing");
+  } catch {
+    return false;
+  }
+}
+
+export async function projectRow(env: Env, id: string): Promise<ProjectRow> {
   const row = await first<ProjectRow>(env.DB, "SELECT * FROM projects WHERE id = ?", id);
   if (!row) throw notFound("Project");
   return row;
@@ -145,11 +180,15 @@ export async function createProject(
   if (await first(env.DB, "SELECT 1 FROM projects WHERE domain = ?", domain)) {
     throw conflict("A project already uses this domain");
   }
+  // A zone id becomes part of Cloudflare API paths, so only the real shape is stored. Setup checks
+  // with Cloudflare that the zone is this domain's before using it.
+  const zoneId = input.zone_id === undefined || input.zone_id === null || input.zone_id === "" ? null : String(input.zone_id);
+  if (zoneId !== null && !isCloudflareId(zoneId)) throw badRequest("A zone id is 32 hexadecimal characters");
   const id = newId();
   await run(
     env.DB,
     "INSERT INTO projects (id, name, domain, zone_id, color, created_at) VALUES (?, ?, ?, ?, ?, ?)",
-    id, name.slice(0, 80), domain, input.zone_id ? String(input.zone_id) : null, color, now(),
+    id, name.slice(0, 80), domain, zoneId, color, now(),
   );
   return getProject(env, id);
 }
@@ -174,10 +213,32 @@ export async function updateProject(
   return getProject(env, id);
 }
 
-/** Removes the project, its records, and every stored message body. Cloudflare's DNS and routing rules are untouched. */
-export async function deleteProject(env: Env, actor: Actor, id: string): Promise<void> {
+/** Kite keeps an address (and its rule id) when Cloudflare would not remove the rule, so it can try again. */
+function ruleRemovalFailed(error: unknown, what: string): AppError {
+  const reason = error instanceof CloudflareError ? error.message : "Cloudflare could not be reached";
+  return new AppError(502, "cloudflare_error", `Kite could not remove the routing rule for ${what} in Cloudflare: ${reason}. Nothing was removed; try again.`);
+}
+
+/**
+ * Removes the project, its records, and every stored message body. With setup automation, first the
+ * routing rules Kite created for it (and only those); Email Routing stays on and DNS is untouched.
+ * If a rule cannot be removed, nothing of the project is deleted, so Kite does not lose track of it.
+ */
+export async function deleteProject(env: Env, actor: Actor, id: string, deps: CloudflareDeps = {}): Promise<void> {
   requireOwner(actor);
-  await getProject(env, id);
+  const project = await getProject(env, id);
+  const auto = automation(env, deps);
+  if (auto) {
+    const owned = await all<Address>(env.DB, "SELECT * FROM addresses WHERE project_id = ? AND routing_rule_id IS NOT NULL", id);
+    for (const address of owned) {
+      try {
+        await removeAddressRule(auto, project, address);
+      } catch (error) {
+        throw ruleRemovalFailed(error, fullAddress(address, project));
+      }
+      await run(env.DB, "UPDATE addresses SET routing_rule_id = NULL WHERE id = ?", address.id);
+    }
+  }
   for (const prefix of [`raw/${id}/`, `body/${id}/`]) {
     let cursor: string | undefined;
     do {
@@ -203,17 +264,32 @@ function addressFields(input: { local_part?: unknown; can_send?: unknown; copy_t
   return { local, copyTo, canSend };
 }
 
+/**
+ * Adds an address. With setup automation, also creates its routing rule in Cloudflare; a rule that
+ * fails is recorded on the address (routing_rule_status) and the address is kept. A catch-all takes
+ * over all mail for the domain, so with automation it needs `confirm_catch_all: true`.
+ */
 export async function createAddress(
   env: Env,
   actor: Actor,
   projectId: string,
-  input: { local_part?: unknown; can_send?: unknown; copy_to?: unknown },
+  input: { local_part?: unknown; can_send?: unknown; copy_to?: unknown; confirm_catch_all?: unknown },
+  deps: CloudflareDeps = {},
 ): Promise<Address> {
   requireOwner(actor);
-  await getProject(env, projectId);
+  const row = await projectRow(env, projectId);
+  const project = toProject(row);
   const { local, copyTo, canSend } = addressFields(input);
   if (await first(env.DB, "SELECT 1 FROM addresses WHERE project_id = ? AND local_part = ?", projectId, local)) {
     throw conflict("This address already exists");
+  }
+  const auto = automation(env, deps);
+  if (auto && local === "*" && input.confirm_catch_all !== true) {
+    throw new AppError(
+      400,
+      "confirm_catch_all",
+      `A catch-all sends every address of ${project.domain} without a rule of its own to Kite. Confirm it with confirm_catch_all: true.`,
+    );
   }
   const id = newId();
   await run(
@@ -221,14 +297,21 @@ export async function createAddress(
     "INSERT INTO addresses (id, project_id, local_part, can_send, copy_to, created_at) VALUES (?, ?, ?, ?, ?, ?)",
     id, projectId, local, canSend, copyTo, now(),
   );
-  return (await first<Address>(env.DB, "SELECT * FROM addresses WHERE id = ?", id))!;
+  const address = (await first<Address>(env.DB, "SELECT * FROM addresses WHERE id = ?", id))!;
+  if (!auto) return address;
+  return syncAddressRule(env, auto, project, address, { routingReady: routingReady(row), confirmCatchAll: input.confirm_catch_all === true });
 }
 
+/**
+ * Changes an address. Nothing about it changes its routing rule, but with setup automation a rule
+ * that is not in place yet is tried again here.
+ */
 export async function updateAddress(
   env: Env,
   actor: Actor,
   id: string,
-  input: { can_send?: unknown; copy_to?: unknown },
+  input: { can_send?: unknown; copy_to?: unknown; confirm_catch_all?: unknown },
+  deps: CloudflareDeps = {},
 ): Promise<Address> {
   requireOwner(actor);
   const address = await first<Address>(env.DB, "SELECT * FROM addresses WHERE id = ?", id);
@@ -239,11 +322,30 @@ export async function updateAddress(
     copy_to: input.copy_to === undefined ? address.copy_to : input.copy_to,
   });
   await run(env.DB, "UPDATE addresses SET can_send = ?, copy_to = ? WHERE id = ?", canSend, copyTo, id);
-  return (await first<Address>(env.DB, "SELECT * FROM addresses WHERE id = ?", id))!;
+  const updated = (await first<Address>(env.DB, "SELECT * FROM addresses WHERE id = ?", id))!;
+  const auto = automation(env, deps);
+  if (!auto || updated.routing_rule_status === "done") return updated;
+  const row = await projectRow(env, updated.project_id);
+  return syncAddressRule(env, auto, toProject(row), updated, { routingReady: routingReady(row), confirmCatchAll: input.confirm_catch_all === true });
 }
 
-export async function deleteAddress(env: Env, actor: Actor, id: string): Promise<void> {
+/**
+ * Removes an address. With setup automation, first the routing rule Kite created for it. If
+ * Cloudflare will not remove the rule, the address is kept (502) so the rule is not orphaned.
+ */
+export async function deleteAddress(env: Env, actor: Actor, id: string, deps: CloudflareDeps = {}): Promise<void> {
   requireOwner(actor);
+  const address = await first<Address>(env.DB, "SELECT * FROM addresses WHERE id = ?", id);
+  if (!address) throw notFound("Address");
+  const auto = automation(env, deps);
+  if (auto && address.routing_rule_id) {
+    const project = await getProject(env, address.project_id);
+    try {
+      await removeAddressRule(auto, project, address);
+    } catch (error) {
+      throw ruleRemovalFailed(error, fullAddress(address, project));
+    }
+  }
   const result = await run(env.DB, "DELETE FROM addresses WHERE id = ?", id);
   if (!result.meta.changes) throw notFound("Address");
 }

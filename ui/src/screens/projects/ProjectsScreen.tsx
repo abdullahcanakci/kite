@@ -1,6 +1,15 @@
 import { useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
-import { useDeleteProject, useDnsCheck, useProject, useProjects, useUpdateProject } from "../../api/hooks";
+import {
+  useDeleteProject,
+  useDnsCheck,
+  useProject,
+  useProjects,
+  useProjectSetup,
+  useRunSetup,
+  useSetupAvailable,
+  useUpdateProject,
+} from "../../api/hooks";
 import type { Address, ProjectDetail } from "../../api/types";
 import { Banner } from "../../components/Banner";
 import { Button } from "../../components/Button";
@@ -16,6 +25,7 @@ import { longDate } from "../../lib/format";
 import { PageHeader } from "../../shell/PageHeader";
 import { AddressModal } from "./AddressModal";
 import { foundText, problemText } from "./dns";
+import { RuleCell, SetupStepList } from "./setup";
 import { ProjectStatusChips, StatusChip } from "./status";
 
 /** Projects: the list on the left, the chosen project on the right (one at a time on a phone). */
@@ -124,6 +134,7 @@ function ProjectForm({ project }: { project: ProjectDetail }) {
   const remove = useDeleteProject();
   const notify = useToast();
   const navigate = useNavigate();
+  const { available: automated } = useSetupAvailable();
   const dirty = name.trim() !== project.name || color.toUpperCase() !== project.color.toUpperCase();
 
   async function save() {
@@ -168,6 +179,8 @@ function ProjectForm({ project }: { project: ProjectDetail }) {
 
         <DomainStatus project={project} />
 
+        {automated && <CloudflareSetup project={project} />}
+
         <section className="section" aria-labelledby="addresses-heading">
           <div className="section-head">
             <h2 id="addresses-heading" className="section-title">
@@ -210,7 +223,11 @@ function ProjectForm({ project }: { project: ProjectDetail }) {
           }}
         >
           Kite stops receiving and sending for <span className="mono">{project.domain}</span> and deletes its addresses, templates and
-          stored mail. Agents lose access to it. DNS records and routing rules in Cloudflare are left as they are. This can’t be undone.
+          stored mail. Agents lose access to it.{" "}
+          {automated
+            ? "Kite removes the routing rules it created for it in Cloudflare; Email Routing stays on, and DNS records and any other rules are left as they are."
+            : "DNS records and routing rules in Cloudflare are left as they are."}{" "}
+          This can’t be undone.
         </ConfirmDialog>
       )}
     </>
@@ -307,8 +324,52 @@ function DomainStatus({ project }: { project: ProjectDetail }) {
   );
 }
 
+/** What Kite's setup automation last did for this project, with a way to run it again. */
+function CloudflareSetup({ project }: { project: ProjectDetail }) {
+  const setup = useProjectSetup(project.id);
+  const runSetup = useRunSetup(project.id);
+  const notify = useToast();
+
+  async function runAgain() {
+    const result = await runSetup.mutateAsync({});
+    const problems = result.setup.steps.filter((step) => step.status === "failed" || step.status === "needs_action").length;
+    notify(problems ? `Setup ran; ${problems} step${problems === 1 ? " needs" : "s need"} attention` : "Setup ran; everything is in place");
+  }
+
+  return (
+    <section className="section" aria-labelledby="setup-heading">
+      <div className="section-head">
+        <h2 id="setup-heading" className="section-title">
+          Cloudflare setup
+        </h2>
+        <Button onClick={() => void runAgain().catch(() => {})} busy={runSetup.isPending}>
+          Run setup again
+        </Button>
+      </div>
+      {runSetup.isError && <Banner>{errorText(runSetup.error)} Setup is safe to run again.</Banner>}
+      {setup.isPending && <Skeleton lines={3} label="Loading setup" />}
+      {setup.isError && (
+        <Banner actions={<Button onClick={() => void setup.refetch()}>Try again</Button>}>{errorText(setup.error)}</Banner>
+      )}
+      {setup.data &&
+        (setup.data.steps.length ? (
+          <>
+            <SetupStepList steps={setup.data.steps} compact />
+            {setup.data.ran_at && <p className="muted small">Last run {longDate(setup.data.ran_at)}.</p>}
+          </>
+        ) : (
+          <p className="muted small">
+            Kite has not set this domain up in Cloudflare yet. Run setup to turn on Email Routing, create the routing rules and onboard the domain
+            for sending.
+          </p>
+        ))}
+    </section>
+  );
+}
+
 /** Addresses as a table on desktop and as stacked rows on a phone (CSS). */
 export function AddressTable({ domain, addresses, onEdit }: { domain: string; addresses: Address[]; onEdit: (address: Address) => void }) {
+  const { available: automated } = useSetupAvailable();
   if (!addresses.length) {
     return <p className="muted small">No addresses yet. Mail reaches Kite only for addresses listed here.</p>;
   }
@@ -324,6 +385,11 @@ export function AddressTable({ domain, addresses, onEdit }: { domain: string; ad
             <th scope="col" className="w-14">
               Can send
             </th>
+            {automated && (
+              <th scope="col" className="w-18">
+                Routing rule
+              </th>
+            )}
             <th scope="col" className="w-10">
               <span className="visually-hidden">Actions</span>
             </th>
@@ -353,6 +419,12 @@ export function AddressTable({ domain, addresses, onEdit }: { domain: string; ad
                 <span className="table-stack-label muted">Can send: </span>
                 {address.can_send ? "Yes" : "No"}
               </td>
+              {automated && (
+                <td>
+                  <span className="table-stack-label muted">Routing rule: </span>
+                  <RuleCell address={address} />
+                </td>
+              )}
               <td className="align-end">
                 <Button
                   onClick={() => onEdit(address)}

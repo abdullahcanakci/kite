@@ -7,8 +7,11 @@ import {
   useMessages,
   useProject,
   useProjects,
+  useRunSetup,
   useSendMessage,
+  useSetupAvailable,
   useUpdateProject,
+  useZones,
 } from "../../api/hooks";
 import type { Address, ProjectDetail, SendResponse } from "../../api/types";
 import { Banner } from "../../components/Banner";
@@ -28,6 +31,7 @@ import { PageHeader } from "../../shell/PageHeader";
 import { AddressModal } from "./AddressModal";
 import { DnsCheckSummary, DnsRecordTable, NotCheckedList } from "./dns";
 import { AddressTable } from "./ProjectsScreen";
+import { EnableAutomationNote, SetupStepList } from "./setup";
 
 const STEPS = ["Domain, name and colour", "DNS records", "Addresses", "Send a test"] as const;
 type Step = 1 | 2 | 3 | 4;
@@ -187,6 +191,11 @@ function StepOne({ project }: { project?: ProjectDetail }) {
   const [domain, setDomain] = useState(project?.domain ?? "");
   const [name, setName] = useState(project?.name ?? "");
   const [color, setColor] = useState<string | null>(project?.color ?? null);
+  const [zoneId, setZoneId] = useState<string | null>(null);
+  const { available: automated } = useSetupAvailable();
+  // With setup automation the domain is picked from the account's zones; without, it is typed in.
+  const zones = useZones(automated && !project);
+  const picking = automated && !project && !zones.isError;
   const create = useCreateProject();
   const update = useUpdateProject(project?.id ?? "");
   const navigate = useNavigate();
@@ -200,7 +209,12 @@ function StepOne({ project }: { project?: ProjectDetail }) {
       navigate(`/projects/${project.id}/setup/2`);
       return;
     }
-    const created = await create.mutateAsync({ domain: domain.trim().toLowerCase(), name: name.trim() || undefined, color: shownColor });
+    const created = await create.mutateAsync({
+      domain: domain.trim().toLowerCase(),
+      name: name.trim() || undefined,
+      color: shownColor,
+      ...(picking && zoneId ? { zone_id: zoneId } : {}),
+    });
     navigate(`/projects/${created.id}/setup/2`, { replace: true });
   }
 
@@ -226,7 +240,33 @@ function StepOne({ project }: { project?: ProjectDetail }) {
           <h2 className="section-title">Domain, name and colour</h2>
           <p className="muted small">The domain must already be in your Cloudflare account and use Cloudflare DNS.</p>
         </div>
-        {/* The mockup lists the account's zones in a select. The API has no zones endpoint yet, so this is typed in. */}
+        {picking ? (
+          <SelectField
+            label="Domain"
+            mono
+            value={zoneId ?? ""}
+            disabled={zones.isPending}
+            hint={
+              zones.data && zones.data.length === 0
+                ? "The API token sees no domains in this account. Add the domain to Cloudflare first."
+                : "Domains in your Cloudflare account. Ones that are already a project, or not active yet, cannot be picked."
+            }
+            onChange={(event) => {
+              const zone = zones.data?.find((item) => item.id === event.target.value);
+              setZoneId(zone?.id ?? null);
+              setDomain(zone?.name ?? "");
+            }}
+            required
+          >
+            <option value="">{zones.isPending ? "Loading your domains…" : "Choose a domain"}</option>
+            {(zones.data ?? []).map((zone) => (
+              <option key={zone.id} value={zone.id} disabled={zone.project_id !== null || zone.status !== "active"}>
+                {zone.name}
+                {zone.project_id !== null ? " (already a project)" : zone.status !== "active" ? ` (${zone.status})` : ""}
+              </option>
+            ))}
+          </SelectField>
+        ) : (
         <TextField
           label="Domain"
           mono
@@ -239,6 +279,10 @@ function StepOne({ project }: { project?: ProjectDetail }) {
           spellCheck={false}
           required
         />
+        )}
+        {automated && !project && zones.isError && (
+          <Banner tone="warning">Kite could not list your Cloudflare domains: {errorText(zones.error)} Type the domain instead.</Banner>
+        )}
         <TextField
           label="Project name"
           value={name}
@@ -253,9 +297,83 @@ function StepOne({ project }: { project?: ProjectDetail }) {
   );
 }
 
-// ---- Step 2: DNS records, looked up in public DNS when the step opens.
+// ---- Step 2: Kite sets the domain up itself when automation is configured; otherwise DNS records,
+// looked up in public DNS when the step opens, with the manual steps.
 
 function StepDns({ project }: { project: ProjectDetail }) {
+  const { available, isPending } = useSetupAvailable();
+  if (isPending) {
+    return (
+      <WizardFrame step={2} project={project} start={<CancelSetup project={project} />}>
+        <Skeleton lines={5} label="Loading" />
+      </WizardFrame>
+    );
+  }
+  return available ? <StepSetup project={project} /> : <StepManualDns project={project} />;
+}
+
+function StepSetup({ project }: { project: ProjectDetail }) {
+  const navigate = useNavigate();
+  const setup = useRunSetup(project.id);
+  // Once per visit to the step. A ref, not state, so StrictMode's second effect run does not post again.
+  const started = useRef(false);
+  const { mutate } = setup;
+  useEffect(() => {
+    if (started.current) return;
+    started.current = true;
+    mutate({});
+  }, [mutate]);
+  const steps = setup.data?.setup.steps;
+  const checks = setup.data?.dns?.checks ?? project.dns_checks;
+
+  return (
+    <WizardFrame
+      step={2}
+      project={project}
+      start={<CancelSetup project={project} />}
+      end={
+        <>
+          <Button onClick={() => navigate(`/projects/${project.id}/setup/1`)}>Back</Button>
+          <Button variant="filled" onClick={() => navigate(`/projects/${project.id}/setup/3`)}>
+            Continue to addresses
+          </Button>
+        </>
+      }
+    >
+      <section className="wizard-section-wide stack">
+        <div className="spread align-end">
+          <div className="stack-tight measure">
+            <h2 className="section-title">Set up in Cloudflare</h2>
+            <p className="muted small">
+              Kite turns on Email Routing, onboards the domain for Email Sending and subscribes to its delivery events, with the API token you
+              gave the Worker. It never deletes DNS records, never touches routing rules it did not create, and changes nothing when the domain’s
+              mail goes elsewhere today.
+            </p>
+          </div>
+          <Button onClick={() => setup.mutate({})} busy={setup.isPending}>
+            Run again
+          </Button>
+        </div>
+        {setup.isError && <Banner>{errorText(setup.error)} Setup is safe to run again.</Banner>}
+        {setup.isPending && !steps && <Skeleton lines={5} label="Setting the domain up in Cloudflare" />}
+        {steps && <SetupStepList steps={steps} />}
+        {checks && checks.length > 0 && (
+          <div className="stack">
+            <h3 className="field-label">DNS records, as public DNS shows them</h3>
+            <DnsRecordTable checks={checks} />
+            {setup.data?.dns && <DnsCheckSummary dns={setup.data.dns} />}
+            <p className="muted small measure">
+              New records can take a few minutes to show. Records in place are necessary, not proof: receiving is proven when the test message
+              in step 4 arrives.
+            </p>
+          </div>
+        )}
+      </section>
+    </WizardFrame>
+  );
+}
+
+function StepManualDns({ project }: { project: ProjectDetail }) {
   const navigate = useNavigate();
   const check = useDnsCheck(project.id);
   // Once per visit to the step. A ref, not state, so StrictMode's second effect run does not post again.
@@ -308,6 +426,7 @@ function StepDns({ project }: { project: ProjectDetail }) {
             <NotCheckedList items={dns.not_checked} />
           </>
         )}
+        <EnableAutomationNote />
       </section>
     </WizardFrame>
   );
@@ -317,6 +436,7 @@ function StepDns({ project }: { project: ProjectDetail }) {
 
 function StepAddresses({ project }: { project: ProjectDetail }) {
   const [editing, setEditing] = useState<Address | "new" | null>(null);
+  const { available: automated } = useSetupAvailable();
   const navigate = useNavigate();
   return (
     <WizardFrame
@@ -337,8 +457,9 @@ function StepAddresses({ project }: { project: ProjectDetail }) {
           <div className="stack-tight measure">
             <h2 className="section-title">Addresses</h2>
             <p className="muted small">
-              Each address is one Kite accepts mail for. Add a matching routing rule in Cloudflare that delivers to this Worker. You can add
-              more later on the Projects screen.
+              {automated
+                ? "Each address becomes a routing rule in Cloudflare that delivers to Kite. You can add more later on the Projects screen."
+                : "Each address is one Kite accepts mail for. Add a matching routing rule in Cloudflare that delivers to this Worker. You can add more later on the Projects screen."}
             </p>
           </div>
           <Button onClick={() => setEditing("new")}>Add address</Button>

@@ -8,6 +8,7 @@ import type {
   CreateTemplateRequest,
   MessageListQuery,
   ProjectDetail,
+  RunSetupRequest,
   RenderTemplateRequest,
   ResolveRequest,
   TemplatePreviewRequest,
@@ -35,6 +36,9 @@ export const keys = {
   preview: (body: TemplatePreviewRequest) => ["preview", body] as const,
   agents: ["agents"] as const,
   bounced: (projectId: string) => ["bounced", projectId] as const,
+  setup: ["setup"] as const,
+  zones: ["setup", "zones"] as const,
+  projectSetup: (id: string) => ["setup", "project", id] as const,
 };
 
 /** Retry network blips, never a 4xx: those will not change by asking again. */
@@ -58,7 +62,7 @@ export function useCreateProject() {
   const client = useQueryClient();
   return useMutation({
     mutationFn: async (body: CreateProjectRequest) => (await api.createProject(body)).project,
-    onSuccess: () => client.invalidateQueries({ queryKey: keys.projects }),
+    onSuccess: () => Promise.all([client.invalidateQueries({ queryKey: keys.projects }), client.invalidateQueries({ queryKey: keys.zones })]),
   });
 }
 
@@ -82,6 +86,36 @@ export function useDnsCheck(projectId: string) {
   });
 }
 
+// ---- Cloudflare setup automation
+
+/**
+ * Whether Kite can set domains up in Cloudflare itself. Anything but a clear "available" (an error,
+ * an older server without the route) counts as not available, so the panel falls back to the manual steps.
+ */
+export function useSetupAvailable(): { available: boolean; isPending: boolean } {
+  const query = useQuery({ queryKey: keys.setup, queryFn: api.setupAvailability, staleTime: 5 * 60_000, retry: false });
+  return { available: query.data?.available === true, isPending: query.isPending };
+}
+
+export const useZones = (enabled: boolean) =>
+  useQuery({ queryKey: keys.zones, queryFn: async () => (await api.listZones()).zones, enabled, staleTime: 60_000 });
+
+export const useProjectSetup = (id: string, enabled = true) =>
+  useQuery({ queryKey: keys.projectSetup(id), queryFn: async () => (await api.getProjectSetup(id)).setup, enabled });
+
+export function useRunSetup(projectId: string) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (body: RunSetupRequest = {}) => api.runSetup(projectId, body),
+    onSuccess: ({ project }) => {
+      client.setQueryData(keys.project(projectId), project);
+      // The stored state has every step's last result; this run's answer may hold only some.
+      void client.invalidateQueries({ queryKey: keys.projectSetup(projectId) });
+      return client.invalidateQueries({ queryKey: keys.projects, exact: true });
+    },
+  });
+}
+
 export function useDeleteProject() {
   const client = useQueryClient();
   return useMutation({
@@ -92,6 +126,7 @@ export function useDeleteProject() {
         client.invalidateQueries({ queryKey: keys.projects }),
         client.invalidateQueries({ queryKey: keys.templates }),
         client.invalidateQueries({ queryKey: keys.messages }),
+        client.invalidateQueries({ queryKey: keys.zones }),
       ]);
     },
   });
