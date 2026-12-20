@@ -5,9 +5,8 @@ projects (one domain each), sends mail from them, keeps per-project templates, a
 web panel and AI agents the same operations over MCP.
 
 **Status:** deployed and in use. The first deployment (December 2026, by the author, following
-this README) is running on a real Cloudflare account: the panel behind Cloudflare Access, sending,
-the setup automation with an API token, and agents over MCP all work there. A few paths have not
-been exercised on a real account yet; they are listed under "Not yet confirmed on a real account".
+this README) runs on a real Cloudflare account: the panel behind Cloudflare Access, receiving and
+sending with delivery events, the setup automation with an API token, and agents over MCP.
 
 ## Requirements
 
@@ -280,19 +279,13 @@ npm run ui:build
 
 ## Not yet confirmed on a real account
 
-The deploy command, the Custom Domain, Access with the `/mcp` public path, sending, the setup
-automation and MCP have run on a real account. These have not been confirmed there, and
-`docs/cloudflare-notes.md` has the detail:
+The first deployment has confirmed the deploy command with `wrangler login`, the Custom Domain,
+Access with the `/mcp` public path, receiving and sending, delivery events, refused and stuck
+sends, the setup automation including the catch-all rule, message rendering across browsers, and
+MCP. One path has not been tried there:
 
-1. Deploying with an API token instead of `wrangler login` (the template plus D1 and Queues is an
-   inference).
-2. The catch-all routing rule, and adopting a domain that was already onboarded by hand.
-3. Delivery events: whether they arrive for every recipient, and whether the id `send()` returns
-   matches the id in the event (Kite falls back to matching sender, recipient and subject).
-4. A send that Cloudflare refuses, and a message left in "sending": covered by tests only.
-5. Browsers other than Chromium for rendering message HTML in the sandboxed frame.
-
-If something here fails for you, the step reports its own error and the manual alternative.
+- Deploying with an API token instead of `wrangler login`. The permissions listed in step 4 (the
+  template plus D1 and Queues) are an inference. If the token is refused, use `wrangler login`.
 
 ## Licence
 
