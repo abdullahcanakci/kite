@@ -3,7 +3,8 @@
 //
 //   node scripts/deploy.mjs check              validate .env and tools; change nothing
 //   node scripts/deploy.mjs config             write wrangler.local.jsonc from wrangler.jsonc + .env
-//   node scripts/deploy.mjs deploy [--dry-run] check, config, build, queue, deploy, migrations
+//   node scripts/deploy.mjs deploy [--dry-run] check, config, build, queue, deploy, migrations, push key
+//   node scripts/deploy.mjs vapid              make the push notification key if the Worker has none
 //
 // Every function takes its file system root and command runner as arguments, so the tests in
 // scripts/deploy.test.mjs run it against a temp folder and a fake runner. Wrangler behaviour this
@@ -57,6 +58,16 @@ export function parseDotEnv(text) {
   return out;
 }
 
+function isVapidSubject(value) {
+  if (/^mailto:[^\s@]+@[^\s@]+$/.test(value)) return true;
+  try {
+    const url = new URL(value);
+    return url.protocol === "https:" && !!url.hostname && !/\s/.test(value);
+  } catch {
+    return false;
+  }
+}
+
 function isHostname(value) {
   const labels = value.split(".");
   return labels.length >= 2 && labels.every((l) => LABEL.test(l)) && /^[a-z]{2,63}$/.test(labels.at(-1));
@@ -103,6 +114,16 @@ export function validateEnv(env) {
     if (!NAME.test(values[key])) errors.push(`${key}: "${values[key]}" must be 3-63 lower-case letters, digits and dashes, not starting or ending with a dash.`);
   }
 
+  // Push notifications: the contact the push services see (RFC 8292). Defaults to the panel's URL.
+  if (values.VAPID_SUBJECT !== undefined) {
+    if (!isVapidSubject(values.VAPID_SUBJECT)) errors.push("VAPID_SUBJECT should be a mailto: address or an https:// URL, e.g. mailto:you@example.com.");
+  } else if (host && isHostname(host)) {
+    values.VAPID_SUBJECT = `https://${host}`;
+  }
+  if (env.VAPID_PRIVATE_KEY !== undefined) {
+    warnings.push(`VAPID_PRIVATE_KEY in .env is not used and is never written anywhere. The key is a Worker secret: \`npm run deploy:vapid\` makes one if the Worker has none. Remove it from .env.`);
+  }
+
   if (env.KITE_SETUP_API_TOKEN !== undefined) {
     warnings.push("KITE_SETUP_API_TOKEN in .env is not used. Set Kite's setup token with `npx wrangler secret put CLOUDFLARE_API_TOKEN --config wrangler.local.jsonc` and remove it from .env.");
   }
@@ -116,8 +137,8 @@ export function validateEnv(env) {
 
 /** One line per setting for the check output. Anything that looks like a secret is masked. */
 export function describeSettings(values, env) {
-  const keys = [...REQUIRED, ...Object.keys(DEFAULTS)];
-  const lines = keys.map((k) => `  ${k.padEnd(22)} ${values[k] ?? "(missing)"}${env[k] ? "" : DEFAULTS[k] ? "  (default)" : ""}`);
+  const keys = [...REQUIRED, ...Object.keys(DEFAULTS), "VAPID_SUBJECT"];
+  const lines = keys.map((k) => `  ${k.padEnd(22)} ${values[k] ?? "(missing)"}${env[k] ? "" : DEFAULTS[k] || (k === "VAPID_SUBJECT" && values[k]) ? "  (default)" : ""}`);
   for (const k of Object.keys(env).filter((k) => SECRET_KEY.test(k))) lines.push(`  ${k.padEnd(22)} set (hidden)`);
   return lines;
 }
@@ -176,6 +197,7 @@ export function buildLocalConfig(template, values, previous = null) {
     KITE_WORKER_NAME: values.KITE_WORKER_NAME,
     KITE_EVENTS_QUEUE: values.KITE_EVENTS_QUEUE,
   };
+  if (values.VAPID_SUBJECT) config.vars.VAPID_SUBJECT = values.VAPID_SUBJECT;
   delete config.vars.DEV_OWNER_EMAIL; // the localhost shortcut must never reach a deploy
 
   const db = config.d1_databases?.find((d) => d.binding === "DB");
@@ -231,6 +253,7 @@ export function writeLocalConfig(root, values) {
 // Commands
 
 const show = (args) => ["npx", "wrangler", ...args].join(" ");
+export const VAPID_SECRET = "VAPID_PRIVATE_KEY";
 const cfg = ["--config", LOCAL_FILE];
 
 /**
@@ -253,6 +276,15 @@ export function deploySteps(values) {
     // there is no database to migrate before it (docs/cloudflare-notes.md, "Deploying").
     { title: "Deploy the Worker (creates the database and bucket on first deploy)", tool: "wrangler", args: ["deploy", ...cfg], account: true },
     { title: "Apply database migrations", tool: "wrangler", args: ["d1", "migrations", "apply", "DB", "--remote", ...cfg], account: true },
+    // After the deploy: `secret list` needs the Worker to exist. Never stops or undoes the deploy.
+    {
+      title: "Make sure push notifications have a key",
+      kind: "ensure-vapid",
+      tool: "wrangler",
+      args: ["secret", "list", ...cfg],
+      create: ["secret", "put", VAPID_SECRET, ...cfg],
+      account: true,
+    },
   ];
 }
 
@@ -281,20 +313,22 @@ function installedWrangler(root) {
  * Domain only when its output is a terminal, and overrides silently when it is not.
  */
 export function defaultRunner(root) {
-  return (tool, args, { capture = false, env } = {}) =>
+  return (tool, args, { capture = false, env, input } = {}) =>
     new Promise((done) => {
       const [cmd, cmdArgs] =
         tool === "wrangler" ? [process.execPath, [join(root, "node_modules/wrangler/bin/wrangler.js"), ...args]] : ["npm", args];
       const child = spawn(cmd, cmdArgs, {
         cwd: root,
         env: { ...process.env, ...env },
-        stdio: capture ? ["ignore", "pipe", "pipe"] : "inherit",
+        // `input` goes to the command's stdin and is never echoed (wrangler secret put reads it).
+        stdio: [input === undefined ? (capture ? "ignore" : "inherit") : "pipe", capture ? "pipe" : "inherit", capture ? "pipe" : "inherit"],
         shell: tool === "npm" && process.platform === "win32",
       });
       let stdout = "";
       let stderr = "";
       child.stdout?.on("data", (d) => (stdout += d));
       child.stderr?.on("data", (d) => (stderr += d));
+      if (input !== undefined) child.stdin.end(input);
       child.on("error", (e) => done({ code: 127, stdout, stderr: String(e) }));
       child.on("close", (code) => done({ code: code ?? 1, stdout, stderr }));
     });
@@ -366,11 +400,79 @@ async function checkLogin(run, values) {
   return [];
 }
 
+// ---------------------------------------------------------------------------------------------
+// Push notification key
+
+/** A new P-256 key pair as the private JWK the Worker reads from VAPID_PRIVATE_KEY. */
+export async function generateVapidKey() {
+  const pair = await globalThis.crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
+  const { kty, crv, x, y, d } = await globalThis.crypto.subtle.exportKey("jwk", pair.privateKey);
+  return JSON.stringify({ kty, crv, x, y, d });
+}
+
+/** Secret names from `wrangler secret list` (JSON by default), or null when the output is not that. */
+export function parseSecretList(stdout) {
+  // The JSON array starts a line; a warning such as "▲ [WARNING] ..." may come before it.
+  const end = stdout.lastIndexOf("]");
+  for (const match of stdout.matchAll(/^\s*\[/gm)) {
+    const start = match.index + match[0].indexOf("[");
+    if (end < start) break;
+    try {
+      const list = JSON.parse(stdout.slice(start, end + 1));
+      if (!Array.isArray(list)) return null;
+      return list.map((entry) => (entry && typeof entry.name === "string" ? entry.name : null)).filter(Boolean);
+    } catch {
+      // not this one
+    }
+  }
+  return null;
+}
+
+/**
+ * Sets VAPID_PRIVATE_KEY when, and only when, the Worker provably has none: `secret list` succeeded,
+ * its JSON was read, and the name is not in it. Anything else changes nothing and prints what to run,
+ * because replacing an existing key would silently cut off every subscribed device. The key goes to
+ * `wrangler secret put` on stdin and is never printed. Returns true when the Worker has a key.
+ */
+export async function ensureVapidKey({ run, log, env, generate = generateVapidKey }) {
+  const manual = "npm run deploy:vapid";
+  const list = await run("wrangler", ["secret", "list", ...cfg], { capture: true, env });
+  const names = list.code === 0 ? parseSecretList(list.stdout) : null;
+  if (names === null) {
+    const output = (list.stderr || list.stdout).trim();
+    log(`! Could not list the Worker's secrets (exit ${list.code}), so the push key was left alone.${output ? `\n${output}` : ""}`);
+    log(`  Push notifications stay off until it is set. To check and set it later: ${manual}`);
+    return false;
+  }
+  if (names.includes(VAPID_SECRET)) {
+    log(`  ${VAPID_SECRET} is set; left unchanged.`);
+    return true;
+  }
+  log(`  ${VAPID_SECRET} is not set: generating a P-256 key pair here and storing it as a Worker secret.`);
+  log(`  $ ${show(["secret", "put", VAPID_SECRET, ...cfg])}  (value on stdin, not shown)`);
+  let key;
+  try {
+    key = await generate();
+  } catch (e) {
+    log(`! Could not generate a key: ${e.message}. Run \`${manual}\` to try again.`);
+    return false;
+  }
+  const put = await run("wrangler", ["secret", "put", VAPID_SECRET, ...cfg], { capture: true, env, input: key });
+  if (put.code !== 0) {
+    const output = (put.stderr || put.stdout).replaceAll(key, "[hidden]").trim();
+    log(`! Setting ${VAPID_SECRET} failed (exit ${put.code}).${output ? `\n${output}` : ""}`);
+    log(`  The deploy itself is fine; push notifications stay off. Run \`${manual}\` to try again.`);
+    return false;
+  }
+  log(`  ${VAPID_SECRET} set. Push notifications can be turned on in the panel (avatar › This device).`);
+  return true;
+}
+
 function printPlan(log, values) {
   log("");
   log("`npm run deploy` will:");
   log(`  1. write ${LOCAL_FILE} (Worker "${values.KITE_WORKER_NAME}" on https://${values.KITE_HOSTNAME}, workers.dev and preview URLs off)`);
-  deploySteps(values).forEach((s, i) => log(`  ${i + 2}. ${s.title}: ${display(s)}${s.kind === "ensure-queue" ? `, then ${show(s.create)} if missing` : ""}`));
+  deploySteps(values).forEach((s, i) => log(`  ${i + 2}. ${s.title}: ${display(s)}${s.create ? `, then ${show(s.create)} if missing` : ""}${s.kind === "ensure-vapid" ? " (a failure here does not stop the deploy)" : ""}`));
   log(`  Resources: D1 "${values.KITE_D1_DATABASE}", R2 "${values.KITE_R2_BUCKET}", queue "${values.KITE_EVENTS_QUEUE}" (created when missing, reused when present).`);
   log(`  Before deploying: ${values.KITE_HOSTNAME} must not have a CNAME record (a Custom Domain cannot be created on one),`);
   log("  and its zone must be active in this account. Wrangler asks before replacing any other existing record.");
@@ -392,6 +494,9 @@ function checklist(log, values) {
   log(`  - Optional, for one-click domain setup: npx wrangler secret put CLOUDFLARE_API_TOKEN --config ${LOCAL_FILE}`);
   log("    (Kite's own setup token, not your deploy token; permissions in README, step 7).");
   log("  - Add your first project in the panel (README, step 8).");
+  log("  - For the installed app's icons: in your Access application add the public path override /icons/* (README,");
+  log("    \"The installed app and push notifications\").");
+  log("  - Push notifications: open the panel on each device, avatar › This device › Turn on notifications.");
   log("  - If you declined the migrations prompt, run: npx wrangler d1 migrations apply DB --remote --config wrangler.local.jsonc");
 }
 
@@ -427,8 +532,13 @@ export async function deploy({ root, run, log, dryRun = false, nodeVersion }) {
         rmSync(outdir, { recursive: true, force: true });
         if (res.code !== 0) return fail(log, step.title, show(args));
       } else {
-        log(`  would run: ${display(step)}${step.kind === "ensure-queue" ? `, then ${show(step.create)} if missing` : ""}`);
+        log(`  would run: ${display(step)}${step.create ? `, then ${show(step.create)} if missing` : ""}`);
       }
+      continue;
+    }
+    if (step.kind === "ensure-vapid") {
+      log(`  $ ${display(step)}`);
+      await ensureVapidKey({ run, log, env });
       continue;
     }
     log(`  $ ${display(step)}`);
@@ -494,7 +604,25 @@ export async function main(argv, { root, run = defaultRunner(root), log = consol
     }
   }
   if (command === "deploy") return deploy({ root, run, log, dryRun });
-  log("Usage: node scripts/deploy.mjs check | config | deploy [--dry-run]");
+  if (command === "vapid") {
+    const env = loadEnv(root);
+    if (!env) {
+      log(`✗ No ${ENV_FILE}. Copy .env.example to .env and fill it in.`);
+      return 1;
+    }
+    const { values, errors } = validateEnv(env);
+    for (const e of errors) log(`✗ ${e}`);
+    if (errors.length) return 1;
+    try {
+      writeLocalConfig(root, values);
+    } catch (e) {
+      log(`✗ ${e.message}`);
+      return 1;
+    }
+    log(`→ Make sure push notifications have a key (${show(["secret", "list", ...cfg])})`);
+    return (await ensureVapidKey({ run, log, env: { CLOUDFLARE_ACCOUNT_ID: values.CLOUDFLARE_ACCOUNT_ID } })) ? 0 : 1;
+  }
+  log("Usage: node scripts/deploy.mjs check | config | deploy [--dry-run] | vapid");
   return 2;
 }
 

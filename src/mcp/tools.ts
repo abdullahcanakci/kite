@@ -5,6 +5,7 @@ import { AppError } from "../lib/util";
 import { getMessage, listMessages, MESSAGE_STATUSES, type MessageFilter } from "../services/messages";
 import { createDraft, discardDraft, type OutboundResult, sendNow, updateDraft } from "../services/outbound";
 import { listProjectAccess, resolveProject } from "../services/projects";
+import type { Defer } from "../services/push";
 import { deleteTemplateByName, getTemplateByName, listTemplates, saveTemplateByName } from "../services/templates";
 
 /*
@@ -109,7 +110,7 @@ function outboundData(result: OutboundResult) {
 
 // ---- Server
 
-export function kiteMcpServer(env: Env, actor: Actor): McpServer {
+export function kiteMcpServer(env: Env, actor: Actor, defer?: Defer): McpServer {
   const server = new McpServer(
     { name: "kite", version: "0.1.0" },
     {
@@ -322,7 +323,7 @@ export function kiteMcpServer(env: Env, actor: Actor): McpServer {
     },
     async (args) => {
       const found = await resolveProject(env, actor, args.project);
-      const result = await createDraft(env, actor, { project_id: found.id, ...compose(args) });
+      const result = await createDraft(env, actor, { project_id: found.id, ...compose(args) }, defer);
       return ok(
         `Draft ${result.message.id} saved. It is not sent until the owner approves it in Kite.`,
         outboundData(result),

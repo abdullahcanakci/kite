@@ -12,6 +12,9 @@ import { fileURLToPath } from "node:url";
 
 import {
   CHECKED_WRANGLER,
+  VAPID_SECRET,
+  ensureVapidKey,
+  parseSecretList,
   LOCAL_FILE,
   buildLocalConfig,
   deploy,
@@ -122,6 +125,8 @@ describe("buildLocalConfig", () => {
       CLOUDFLARE_ACCOUNT_ID: ACCOUNT,
       KITE_WORKER_NAME: "kite",
       KITE_EVENTS_QUEUE: "kite-email-events",
+      // Not in .env: defaults to the panel's own URL.
+      VAPID_SUBJECT: "https://mail.example.com",
     });
     assert.equal(config.d1_databases[0].database_name, "kite");
     assert.equal(config.d1_databases[0].migrations_dir, "migrations");
@@ -166,6 +171,28 @@ describe("buildLocalConfig", () => {
     assert.ok(!/TOKEN|DEV_OWNER_EMAIL/.test(text));
   });
 
+  test("writes VAPID_SUBJECT as a var, but never the push private key", () => {
+    const withKey = { ...VALID, VAPID_SUBJECT: "mailto:owner@example.com", VAPID_PRIVATE_KEY: '{"kty":"EC","d":"private-key-value"}' };
+    const { values: v, warnings } = validateEnv(withKey);
+    assert.ok(warnings.some((w) => w.startsWith("VAPID_PRIVATE_KEY in .env is not used")));
+    assert.ok(!warnings.join(" ").includes("private-key-value"));
+    const config = buildLocalConfig(template(), v);
+    assert.equal(config.vars.VAPID_SUBJECT, "mailto:owner@example.com");
+    assert.ok(!JSON.stringify(config).includes("private-key-value"));
+    assert.equal("VAPID_PRIVATE_KEY" in config.vars, false);
+    // The guard still refuses it if it ever reached the vars.
+    const t = template();
+    t.vars = { VAPID_PRIVATE_KEY: "x" };
+    assert.throws(() => buildLocalConfig(t, values), /Refusing to write VAPID_PRIVATE_KEY/);
+  });
+
+  test("refuses a VAPID_SUBJECT that is not mailto: or https:", () => {
+    for (const bad of ["owner@example.com", "http://mail.example.com", "mailto:", "https://bad host"]) {
+      const { errors } = validateEnv({ ...VALID, VAPID_SUBJECT: bad });
+      assert.ok(errors.some((e) => e.startsWith("VAPID_SUBJECT")), bad);
+    }
+  });
+
   test("refuses a template var that looks like a secret", () => {
     const t = template();
     t.vars = { SOME_API_TOKEN: "x" };
@@ -185,7 +212,7 @@ describe("parseJsonc", () => {
 function fakeRunner(script = {}) {
   const calls = [];
   const run = async (tool, args, opts = {}) => {
-    calls.push({ tool, args, capture: !!opts.capture, env: opts.env });
+    calls.push({ tool, args, capture: !!opts.capture, env: opts.env, input: opts.input });
     const key = `${tool} ${args.join(" ")}`;
     for (const [prefix, result] of Object.entries(script)) if (key.startsWith(prefix)) return { stdout: "", stderr: "", ...result };
     return { code: 0, stdout: "", stderr: "" };
@@ -302,6 +329,8 @@ describe("check, config and deploy", () => {
         "wrangler queues info kite-email-events --config wrangler.local.jsonc",
         "wrangler deploy --config wrangler.local.jsonc",
         "wrangler d1 migrations apply DB --remote --config wrangler.local.jsonc",
+        // The fake answers with empty output, which is not a secret list: nothing is written.
+        "wrangler secret list --config wrangler.local.jsonc",
       ],
     );
     const deployCall = calls.find((c) => c.args[0] === "deploy");
@@ -366,5 +395,116 @@ describe("check, config and deploy", () => {
       assert.ok(text.includes(`would run: npx wrangler ${step.args.join(" ")}`), step.title);
     }
     assert.match(text, /nothing was sent to Cloudflare/);
+  });
+});
+
+describe("push notification key", () => {
+  const SECRETS = (...names) => ({ code: 0, stdout: JSON.stringify(names.map((name) => ({ name, type: "secret_text" })), null, "  ") });
+  const FAKE_KEY = '{"kty":"EC","crv":"P-256","x":"x","y":"y","d":"fake-private-scalar"}';
+  let root;
+  let out;
+  const log = (line) => out.push(line);
+
+  beforeEach(() => {
+    root = mkdtempSync(join(tmpdir(), "kite-deploy-test-"));
+    cpSync(join(repo, "wrangler.jsonc"), join(root, "wrangler.jsonc"));
+    mkdirSync(join(root, "node_modules/wrangler"), { recursive: true });
+    writeFileSync(join(root, "node_modules/wrangler/package.json"), JSON.stringify({ version: CHECKED_WRANGLER }));
+    mkdirSync(join(root, "ui/node_modules"), { recursive: true });
+    writeFileSync(join(root, ".env"), envText(VALID));
+    out = [];
+  });
+  afterEach(() => rmSync(root, { recursive: true, force: true }));
+
+  test("reads wrangler's secret list, with stray output around it", () => {
+    assert.deepEqual(parseSecretList(SECRETS("A", "VAPID_PRIVATE_KEY").stdout), ["A", "VAPID_PRIVATE_KEY"]);
+    assert.deepEqual(parseSecretList(`▲ [WARNING] x\n[]\n`), []);
+    assert.equal(parseSecretList(""), null);
+    assert.equal(parseSecretList("{}"), null);
+    assert.equal(parseSecretList("[not json"), null);
+  });
+
+  test("an existing key is left alone: no write", async () => {
+    const { run, calls } = fakeRunner({ "wrangler secret list": SECRETS("CLOUDFLARE_API_TOKEN", VAPID_SECRET) });
+    assert.equal(await ensureVapidKey({ run, log, generate: async () => FAKE_KEY }), true);
+    assert.deepEqual(calls.map((c) => c.args.slice(0, 2).join(" ")), ["secret list"]);
+    assert.match(out.join("\n"), /set; left unchanged/);
+  });
+
+  test("a missing key is generated, piped to secret put on stdin, and never printed", async () => {
+    const { run, calls } = fakeRunner({ "wrangler secret list": SECRETS("CLOUDFLARE_API_TOKEN") });
+    assert.equal(await ensureVapidKey({ run, log, env: { CLOUDFLARE_ACCOUNT_ID: ACCOUNT }, generate: async () => FAKE_KEY }), true);
+    assert.deepEqual(calls.map((c) => c.args.join(" ")), [
+      "secret list --config wrangler.local.jsonc",
+      "secret put VAPID_PRIVATE_KEY --config wrangler.local.jsonc",
+    ]);
+    assert.equal(calls[1].input, FAKE_KEY);
+    assert.ok(!calls[1].args.join(" ").includes("fake-private-scalar"), "not on the command line");
+    assert.equal(calls[1].env.CLOUDFLARE_ACCOUNT_ID, ACCOUNT);
+    assert.ok(!out.join("\n").includes("fake-private-scalar"), "not in the output");
+  });
+
+  test("the generated key is a P-256 private JWK", async () => {
+    const { generateVapidKey } = await import("./deploy.mjs");
+    const jwk = JSON.parse(await generateVapidKey());
+    assert.deepEqual(Object.keys(jwk).sort(), ["crv", "d", "kty", "x", "y"]);
+    assert.equal(jwk.kty, "EC");
+    assert.equal(jwk.crv, "P-256");
+    for (const part of ["x", "y", "d"]) assert.equal(Buffer.from(jwk[part], "base64url").length, 32);
+  });
+
+  test("an unreadable secret list writes nothing and prints the manual command", async () => {
+    for (const answer of [{ code: 1, stderr: "Authentication error [code: 10000]" }, { code: 0, stdout: "" }, { code: 0, stdout: "something else" }]) {
+      out = [];
+      const { run, calls } = fakeRunner({ "wrangler secret list": answer });
+      assert.equal(await ensureVapidKey({ run, log, generate: async () => FAKE_KEY }), false);
+      assert.equal(calls.length, 1, "no secret put");
+      assert.match(out.join("\n"), /npm run deploy:vapid/);
+    }
+  });
+
+  test("a failing secret put does not stop the deploy, prints the manual command, and hides the key", async () => {
+    const { run, calls } = fakeRunner({
+      "wrangler whoami": LOGGED_IN,
+      "wrangler secret list": SECRETS(),
+      "wrangler secret put": { code: 1, stderr: "✘ [ERROR] failed for fake-private-scalar" },
+    });
+    // The real generator here: the test checks only that its value never shows up.
+    assert.equal(await deploy({ root, run, log }), 0);
+    const put = calls.find((c) => c.args[1] === "put");
+    assert.ok(put.input && put.input.includes('"kty":"EC"'));
+    const text = out.join("\n");
+    assert.ok(!text.includes(JSON.parse(put.input).d), "the generated key is never printed");
+    assert.match(text, /Setting VAPID_PRIVATE_KEY failed/);
+    assert.match(text, /npm run deploy:vapid/);
+    assert.match(text, /Deployed\./);
+  });
+
+  test("deploy runs the key step after the migrations, and a failing migration skips it", async () => {
+    const ok = fakeRunner({ "wrangler whoami": LOGGED_IN, "wrangler secret list": SECRETS(VAPID_SECRET) });
+    assert.equal(await deploy({ root, run: ok.run, log }), 0);
+    const order = ok.calls.map((c) => c.args.slice(0, 2).join(" "));
+    assert.ok(order.indexOf("secret list") > order.indexOf("d1 migrations"));
+
+    const failing = fakeRunner({ "wrangler whoami": LOGGED_IN, "wrangler d1": { code: 1 } });
+    assert.equal(await deploy({ root, run: failing.run, log }), 1);
+    assert.ok(!failing.calls.some((c) => c.args[0] === "secret"));
+  });
+
+  test("--dry-run only prints the key step", async () => {
+    const { run, calls } = fakeRunner();
+    assert.equal(await main(["deploy", "--dry-run"], { root, run, log }), 0);
+    assert.ok(!calls.some((c) => c.args[0] === "secret"));
+    assert.match(out.join("\n"), /would run: npx wrangler secret list --config wrangler\.local\.jsonc, then npx wrangler secret put VAPID_PRIVATE_KEY/);
+  });
+
+  test("npm run deploy:vapid writes the config, then sets a missing key; exit 1 when it cannot", async () => {
+    const missing = fakeRunner({ "wrangler secret list": SECRETS() });
+    assert.equal(await main(["vapid"], { root, run: missing.run, log }), 0);
+    assert.ok(existsSync(join(root, LOCAL_FILE)));
+    assert.deepEqual(missing.calls.map((c) => c.args.slice(0, 2).join(" ")), ["secret list", "secret put"]);
+
+    const broken = fakeRunner({ "wrangler secret list": { code: 1, stderr: "not logged in" } });
+    assert.equal(await main(["vapid"], { root, run: broken.run, log }), 1);
   });
 });

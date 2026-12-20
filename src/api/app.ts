@@ -42,6 +42,7 @@ import {
   updateAddress,
   updateProject,
 } from "../services/projects";
+import { deletePushSubscription, pushStatus, subscribePush, testPushSubscription, updatePushSubscription } from "../services/push";
 import { listZones, runSetup, setupAvailability, setupStatus } from "../services/setup";
 import {
   createTemplate,
@@ -56,6 +57,9 @@ import type {
   ApiError,
   DnsCheckResponse,
   ProjectSetupResponse,
+  PushStatusResponse,
+  PushSubscriptionResponse,
+  PushTestResponse,
   RunSetupResponse,
   SendResponse,
   SetupAvailabilityResponse,
@@ -310,4 +314,29 @@ api.get("/projects/:id/bounced", async (c) => c.json({ bounced: await listBounce
 api.delete("/projects/:id/bounced/:address", async (c) => {
   await clearBounced(c.env, c.get("actor"), c.req.param("id"), c.req.param("address"));
   return c.body(null, 204);
+});
+
+// ---- Push notifications (owner only; no MCP tool)
+
+api.get("/push", async (c) => {
+  const result: PushStatusResponse = await pushStatus(c.env, c.get("actor"));
+  return c.json(result);
+});
+api.post("/push/subscriptions", async (c) => {
+  const result: PushSubscriptionResponse = { subscription: await subscribePush(c.env, c.get("actor"), await body(c)) };
+  return c.json(result, 201);
+});
+api.patch("/push/subscriptions/:id", async (c) => {
+  const result: PushSubscriptionResponse = {
+    subscription: await updatePushSubscription(c.env, c.get("actor"), c.req.param("id"), await body(c)),
+  };
+  return c.json(result);
+});
+api.delete("/push/subscriptions/:id", async (c) => {
+  await deletePushSubscription(c.env, c.get("actor"), c.req.param("id"));
+  return c.body(null, 204);
+});
+api.post("/push/subscriptions/:id/test", async (c) => {
+  const result: PushTestResponse = await testPushSubscription(c.env, c.get("actor"), c.req.param("id"));
+  return c.json(result);
 });

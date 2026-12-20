@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { PANEL_CSP } from "../src/panel";
+import { PANEL_CSP, PUBLIC_FILES, PWA_FILES } from "../src/panel";
 import { accessEnv, call, ORIGIN, token } from "./api-helpers";
 import { env } from "./helpers";
 import { mcpFetch } from "./mcp-helpers";
@@ -70,6 +70,89 @@ describe("panel", () => {
     const missing = await call("/assets/app-missing.js");
     expect(missing.headers.get("Cache-Control")).toBe("no-cache");
     await missing.text();
+  });
+
+  it("serves the service worker, manifest and icons with their own types, no-cache and the security headers", async () => {
+    const expected: [string, string, string | null][] = [
+      ["/sw.js", "text/javascript; charset=utf-8", "kite test service worker"],
+      ["/manifest.webmanifest", "application/manifest+json", "Kite test manifest"],
+      ["/favicon.svg", "image/svg+xml", "<svg"],
+      ["/icons/apple-touch-icon.png", "image/png", null],
+      ["/icons/icon-192.png", "image/png", null],
+      ["/icons/icon-512.png", "image/png", null],
+    ];
+    for (const [path, type, marker] of expected) {
+      const response = await call(path);
+      expect(response.status, path).toBe(200);
+      expect(response.headers.get("Content-Type"), path).toBe(type);
+      expect(response.headers.get("Cache-Control"), path).toBe("no-cache");
+      expect(response.headers.get("Content-Security-Policy"), path).toBe(PANEL_CSP);
+      expect(response.headers.get("X-Content-Type-Options"), path).toBe("nosniff");
+      expect(response.headers.get("Service-Worker-Allowed"), path).toBeNull();
+      const body = await response.text();
+      if (marker) expect(body, path).toContain(marker);
+      expect(body, path).not.toContain(FIXTURE_MARKER);
+    }
+  });
+
+  it("answers 404, never index.html, for an installable-app file that is missing", async () => {
+    // The fixture has no maskable icon: the SPA fallback would answer it with index.html.
+    expect(PWA_FILES["/icons/icon-maskable-512.png"]).toBe("image/png");
+    for (const method of ["GET", "HEAD"]) {
+      const response = await call("/icons/icon-maskable-512.png", { method, headers: { Accept: "text/html", "Sec-Fetch-Mode": "navigate" } });
+      expect(response.status).toBe(404);
+      expect(response.headers.get("Content-Type")).toBe("text/plain; charset=utf-8");
+      expect(await response.text()).not.toContain(FIXTURE_MARKER);
+    }
+  });
+
+  it("serves exactly the four app icons without Access, and nothing else", async () => {
+    expect([...PUBLIC_FILES].sort()).toEqual(["/icons/apple-touch-icon.png", "/icons/icon-192.png", "/icons/icon-512.png", "/icons/icon-maskable-512.png"]);
+    for (const path of ["/icons/apple-touch-icon.png", "/icons/icon-192.png", "/icons/icon-512.png", "/icons/icon-192.png?v=2"]) {
+      for (const method of ["GET", "HEAD"]) {
+        const response = await call(path, { auth: false, method });
+        expect(response.status, `${method} ${path}`).toBe(200);
+        expect(response.headers.get("Content-Type"), path).toBe("image/png");
+        expect(response.headers.get("Content-Security-Policy"), path).toBe(PANEL_CSP);
+        expect(response.headers.get("X-Content-Type-Options"), path).toBe("nosniff");
+        expect(await response.text(), path).not.toContain(FIXTURE_MARKER);
+      }
+    }
+    // Missing from the fixture: a 404, never the SPA's index.html, even without Access.
+    const missing = await call("/icons/icon-maskable-512.png", { auth: false, headers: { Accept: "text/html", "Sec-Fetch-Mode": "navigate" } });
+    expect(missing.status).toBe(404);
+    expect(await missing.text()).not.toContain(FIXTURE_MARKER);
+    // Other methods are refused before anything else.
+    expect((await call("/icons/icon-192.png", { auth: false, method: "POST", body: {} })).status).toBe(405);
+  });
+
+  it("keeps everything else behind Access: near misses of the public icons included", async () => {
+    const paths = [
+      ...Object.keys(PWA_FILES).filter((path) => !PUBLIC_FILES.has(path)),
+      "/",
+      "/index.html",
+      "/icons",
+      "/icons/",
+      "/icons/anything.png",
+      "/icons/icon-192.png/",
+      "/icons/ICON-192.png",
+      "/icons/icon-192.png.html",
+      "/icons/icon-192.PNG",
+      "//icons/icon-192.png",
+      "/x/icons/icon-192.png",
+      "/apple-touch-icon.png",
+      "/sw.js?v=2",
+      "/manifest.webmanifest/",
+      "/assets/app-test1234.js",
+    ];
+    for (const path of paths) {
+      const response = await call(path, { auth: false });
+      expect(response.status, path).toBe(401);
+      const body = await response.text();
+      expect(body, path).toContain("Sign in through Cloudflare Access");
+      expect(body, path).not.toContain("kite test service worker");
+      expect(body, path).not.toContain("Kite test manifest");
+    }
   });
 
   it("allows HEAD; answers 405 to other methods without serving anything", async () => {

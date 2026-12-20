@@ -18,7 +18,7 @@ export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const { pathname } = new URL(request.url);
     if (pathname === "/api" || pathname.startsWith("/api/")) return api.fetch(request, env, ctx);
-    if (pathname === "/mcp") return mcpEndpoint(request, env);
+    if (pathname === "/mcp") return mcpEndpoint(request, env, ctx);
     if (pathname.startsWith("/mcp/")) return notFound();
     // Later: /oauth/* (outside Access, see docs/mcp-oauth.md), routed above the panel.
     return servePanel(request, env);
@@ -28,7 +28,7 @@ export default {
     await handleInbound(message, env, ctx);
   },
 
-  async queue(batch: MessageBatch<unknown>, env: Env): Promise<void> {
-    await handleDeliveryBatch(batch, env);
+  async queue(batch: MessageBatch<unknown>, env: Env, ctx: ExecutionContext): Promise<void> {
+    await handleDeliveryBatch(batch, env, ctx);
   },
 } satisfies ExportedHandler<Env>;

@@ -50,8 +50,10 @@ src/
                        ConfirmDialog, Menu, EmptyState, Banner, Spinner/Skeleton, Toast, MessageFrame, Icons
   shell/               AppShell, Nav (rail / tab bar), PageHeader (back arrow), AuthGate, ErrorBoundary
   screens/             inbox/, sent/, drafts/, compose/ (New message, Reply, the shared composer), agents/,
-                       templates/, projects/, NotFound
-  lib/                 formatting, colours, small hooks
+                       templates/, projects/, device/ (This device: install, notifications), NotFound
+  lib/                 formatting, colours, small hooks; pwa.ts (service worker, push subscription helpers)
+public/                favicon, manifest.webmanifest, sw.js (hand-written, no build step), icons/ (the four
+                       app icons, the only files served without Access: keep nothing else in it)
   styles/              tokens.css (the only place for design values), base, components, layout, screens
 test/                  component and screen tests; utils.tsx has a fake /api and fixtures
 ```
@@ -65,6 +67,9 @@ test/                  component and screen tests; utils.tsx has a fake /api and
 - Each screen has one filled button for its main action. Every other action is a text button.
 - Controls are 34px tall on desktop and 42px on a phone (`--control-h` in `tokens.css`).
 - Pages without a navigation entry get a back arrow (`PageHeader back=…`).
+- The avatar at the bottom of the rail opens This device (`/device`). The phone's tab bar hides it
+  and has no room for a seventh tab, so on a phone the same avatar sits at the top right of the
+  Inbox header (`DeviceLink phone`).
 - Add, edit and confirm happen in modals on desktop. On a phone a modal is a full-screen sheet.
 - Templates are HTML-first, with a Plain text switch and a rendered preview.
 - Agent permissions are set per project in expandable rows (`screens/agents/permissions.tsx`).

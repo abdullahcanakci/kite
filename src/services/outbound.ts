@@ -6,6 +6,7 @@ import { AppError, badRequest, conflict, forbidden, htmlToText, newId, normalize
 import { all, first, marks, run } from "./db";
 import { bodyKey, type MessageBody, type MessageRow, type MessageSummary, readBody, toSummary, versionOf, visibleRow } from "./messages";
 import { senderAddress } from "./projects";
+import { type Defer, notifyLater } from "./push";
 import { getTemplate, getTemplateByName, renderTemplate, type Template } from "./templates";
 
 /** One shape for drafts and sends. With a template, subject/text/html are not allowed. */
@@ -285,10 +286,18 @@ async function deliver(env: Env, id: string): Promise<OutboundResult> {
   return result(env, id);
 }
 
-/** An agent's or the owner's draft. Needs email_draft (and templates_read with a template). */
-export async function createDraft(env: Env, actor: Actor, input: ComposeInput): Promise<OutboundResult> {
+/**
+ * An agent's or the owner's draft. Needs email_draft (and templates_read with a template). An agent's
+ * draft notifies the owner's devices, through `defer` (after the response) or awaited without one;
+ * that never throws.
+ */
+export async function createDraft(env: Env, actor: Actor, input: ComposeInput, defer?: Defer): Promise<OutboundResult> {
   const message = await compose(env, actor, input, "draft");
-  return result(env, await insertMessage(env, actor, message, "draft"));
+  const id = await insertMessage(env, actor, message, "draft");
+  if (actor.kind === "agent") {
+    await notifyLater(env, { kind: "drafts", projectId: message.projectId, messageId: id, agentName: actor.name, subject: message.subject }, defer);
+  }
+  return result(env, id);
 }
 
 /** A draft the actor may change: the owner any, an agent only its own while it holds email_draft. */

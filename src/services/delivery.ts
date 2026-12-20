@@ -3,6 +3,7 @@ import type { Env } from "../env";
 import { newId, normalizeAddress, notFound, now, oneLine, sha256Hex, splitAddress } from "../lib/util";
 import { all, first, run } from "./db";
 import type { MessageStatus } from "./messages";
+import { type Defer, notifyLater } from "./push";
 
 export type DeliveryEventKind = "delivered" | "deferred" | "bounced" | "failed" | "rejected" | "complained" | "other";
 const KINDS: DeliveryEventKind[] = ["delivered", "deferred", "bounced", "failed", "rejected", "complained"];
@@ -163,9 +164,10 @@ async function matchMessage(env: Env, event: ParsedDeliveryEvent): Promise<{ id:
 /**
  * Stores one event and applies it. Idempotent: a repeated event id is not stored again, and the
  * status update and bounce list are re-applied safely, so a retry after a partial failure completes.
- * Throws only on storage errors.
+ * Throws only on storage errors. When a message first bounces or fails, the owner's devices are
+ * notified through `defer` (after the response), or awaited without one; that never throws.
  */
-export async function recordDeliveryEvent(env: Env, event: ParsedDeliveryEvent): Promise<void> {
+export async function recordDeliveryEvent(env: Env, event: ParsedDeliveryEvent, defer?: Defer): Promise<void> {
   const message = event.event === "other" && !event.messageId ? null : await matchMessage(env, event);
   const projectId = message?.project_id ?? (await projectOfDomain(env, event.domain));
   await run(
@@ -177,17 +179,25 @@ export async function recordDeliveryEvent(env: Env, event: ParsedDeliveryEvent):
   );
 
   const outcome = outcomeOf(event);
+  let newlyFailed = false;
   if (message && outcome) {
+    const error = outcome === "delivered" ? null : `${event.recipient ?? "A recipient"}: ${event.reason ?? event.event}`;
     const lower = Object.entries(RANK)
       .filter(([, rank]) => rank < RANK[outcome]!)
       .map(([status]) => status);
-    const error = outcome === "delivered" ? null : `${event.recipient ?? "A recipient"}: ${event.reason ?? event.event}`;
-    await run(
-      env.DB,
-      `UPDATE messages SET status = ?, error = COALESCE(?, error)
-       WHERE id = ? AND status IN (${lower.map(() => "?").join(", ")})`,
-      outcome, error, message.id, ...lower,
-    );
+    // Bounced or failed for the first time: from sent or delivered. A repeated event, or failed
+    // turning into bounced, changes the status without a second notification.
+    const fresh: string[] = outcome === "delivered" ? [] : lower.filter((status) => status === "sent" || status === "delivered");
+    const rest = lower.filter((status) => !fresh.includes(status));
+    const update = (statuses: string[]) =>
+      run(
+        env.DB,
+        `UPDATE messages SET status = ?, error = COALESCE(?, error)
+         WHERE id = ? AND status IN (${statuses.map(() => "?").join(", ")})`,
+        outcome, error, message.id, ...statuses,
+      );
+    if (fresh.length && (await update(fresh)).meta.changes === 1) newlyFailed = true;
+    else if (rest.length) await update(rest);
   }
 
   const listed = event.hardBounce ? event.reason ?? "hard bounce" : event.event === "complained" ? "complaint" : null;
@@ -201,13 +211,24 @@ export async function recordDeliveryEvent(env: Env, event: ParsedDeliveryEvent):
       projectId, event.recipient, listed.slice(0, 300), event.occurredAt,
     );
   }
+
+  if (newlyFailed && message) {
+    // The status is stored; nothing from here on may make the queue retry this event.
+    const row = await first<{ subject: string }>(env.DB, "SELECT subject FROM messages WHERE id = ?", message.id).catch(() => null);
+    await notifyLater(
+      env,
+      { kind: "delivery", projectId: message.project_id, messageId: message.id, status: outcome as "bounced" | "failed", recipient: event.recipient, subject: row?.subject ?? "" },
+      defer,
+    );
+  }
 }
 
 /**
  * The queue() consumer. Each message is acked on its own; a malformed or unknown event is stored as
  * 'other' and acked. Only a storage error retries that one message.
  */
-export async function handleDeliveryBatch(batch: MessageBatch<unknown>, env: Env): Promise<void> {
+export async function handleDeliveryBatch(batch: MessageBatch<unknown>, env: Env, ctx?: ExecutionContext): Promise<void> {
+  const defer: Defer | undefined = ctx ? (task) => ctx.waitUntil(task) : undefined;
   for (const message of batch.messages) {
     let event: ParsedDeliveryEvent;
     try {
@@ -217,7 +238,7 @@ export async function handleDeliveryBatch(batch: MessageBatch<unknown>, env: Env
       continue;
     }
     try {
-      await recordDeliveryEvent(env, event);
+      await recordDeliveryEvent(env, event, defer);
       message.ack();
     } catch {
       message.retry();

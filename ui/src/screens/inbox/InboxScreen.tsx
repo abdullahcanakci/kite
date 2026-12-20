@@ -13,6 +13,7 @@ import { SkeletonRows } from "../../components/Spinner";
 import { errorText } from "../../lib/errors";
 import { localPart, shortDate } from "../../lib/format";
 import { useDebounced } from "../../lib/useDebounced";
+import { DeviceLink } from "../../shell/Nav";
 import { PageHeader } from "../../shell/PageHeader";
 import { MessageView } from "./MessageView";
 
@@ -66,9 +67,12 @@ export function InboxScreen() {
         <PageHeader
           title="Inbox"
           actions={
-            <Button variant="filled" className="fab-on-phone" onClick={() => navigate("/compose")}>
-              New message
-            </Button>
+            <>
+              <Button variant="filled" className="fab-on-phone" onClick={() => navigate("/compose")}>
+                New message
+              </Button>
+              <DeviceLink phone />
+            </>
           }
         />
         <div className="list-tools">

@@ -18,6 +18,7 @@
     "deploy:check": "node scripts/deploy.mjs check",
     "deploy:config": "node scripts/deploy.mjs config",
     "deploy": "node scripts/deploy.mjs deploy",
+    "deploy:vapid": "node scripts/deploy.mjs vapid",
     "ui:dev": "npm --prefix ui run dev",
     "ui:build": "npm --prefix ui run build",
     "ui:test": "npm --prefix ui run test",

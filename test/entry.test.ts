@@ -18,7 +18,7 @@ describe("Worker entry", () => {
   it("routes queue() to the delivery handler", async () => {
     const batch = createMessageBatch("kite-email-events", [{ id: "q1", timestamp: new Date(), attempts: 1, body: { type: "unknown" } }]);
     const ctx = createExecutionContext();
-    await worker.queue(batch, env);
+    await worker.queue(batch, env, ctx);
     expect((await getQueueResult(batch, ctx)).explicitAcks).toEqual(["q1"]);
   });
 });

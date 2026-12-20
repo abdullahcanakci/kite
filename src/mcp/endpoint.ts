@@ -2,6 +2,7 @@ import { createMcpHandler } from "@modelcontextprotocol/server";
 import type { Actor } from "../auth/actor";
 import { agentFromRequest } from "../auth/bearer";
 import type { Env } from "../env";
+import type { Defer } from "../services/push";
 import { kiteMcpServer } from "./tools";
 
 /** Larger than the biggest message Kite accepts (1 MiB of body) plus JSON overhead. */
@@ -10,6 +11,8 @@ const MAX_BODY_BYTES = 2 * 1024 * 1024;
 interface Bound {
   env: Env;
   actor: Actor;
+  /** `ctx.waitUntil`, for work after the response (a draft's push notification). */
+  defer?: Defer;
 }
 
 /*
@@ -23,7 +26,7 @@ const handler = createMcpHandler(
     const bound = ctx.authInfo?.extra?.kite as Bound | undefined;
     // Unreachable: endpoint() authenticates first. Refuse rather than serve without an Actor.
     if (!bound) throw new Error("MCP request without an authenticated agent");
-    return kiteMcpServer(bound.env, bound.actor);
+    return kiteMcpServer(bound.env, bound.actor, bound.defer);
   },
   {
     responseMode: "json",
@@ -47,9 +50,9 @@ function withHeaders(response: Response): Response {
  * /mcp, outside Access. Agents bring `Authorization: Bearer kite_...`; a Cloudflare Access token is
  * ignored here and is never a substitute. Order: method, Origin, credentials, then the body.
  */
-export async function mcpEndpoint(request: Request, env: Env): Promise<Response> {
+export async function mcpEndpoint(request: Request, env: Env, ctx?: ExecutionContext): Promise<Response> {
   try {
-    return withHeaders(await serve(request, env));
+    return withHeaders(await serve(request, env, ctx));
   } catch (error) {
     console.error("MCP endpoint failed", error);
     return withHeaders(rpcError(500, -32603, "Internal error"));
@@ -64,7 +67,7 @@ export async function mcpEndpoint(request: Request, env: Env): Promise<Response>
  */
 const STREAMING_METHODS = new Set(["subscriptions/listen", "events/stream"]);
 
-async function serve(request: Request, env: Env): Promise<Response> {
+async function serve(request: Request, env: Env, ctx?: ExecutionContext): Promise<Response> {
   if (request.method !== "POST") {
     // No server-initiated stream and no sessions, so GET and DELETE have nothing to do.
     return rpcError(405, -32000, "Method not allowed. Send JSON-RPC requests with POST.", { Allow: "POST" });
@@ -85,6 +88,6 @@ async function serve(request: Request, env: Env): Promise<Response> {
     return rpcError(404, -32601, "Method not found: Kite does not push notifications");
   }
   return handler.fetch(request, {
-    authInfo: { token: "", clientId: actor.kind === "agent" ? actor.agentId : "owner", scopes: [], extra: { kite: { env, actor } } },
+    authInfo: { token: "", clientId: actor.kind === "agent" ? actor.agentId : "owner", scopes: [], extra: { kite: { env, actor, defer: ctx ? (task: Promise<unknown>) => ctx.waitUntil(task) : undefined } } },
   });
 }

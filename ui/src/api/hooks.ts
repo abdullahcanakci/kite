@@ -8,9 +8,12 @@ import type {
   CreateTemplateRequest,
   MessageListQuery,
   ProjectDetail,
+  PushStatus,
   RunSetupRequest,
   RenderTemplateRequest,
   ResolveRequest,
+  SubscribePushRequest,
+  UpdatePushSubscriptionRequest,
   TemplatePreviewRequest,
   UpdateAddressRequest,
   UpdateAgentRequest,
@@ -39,6 +42,7 @@ export const keys = {
   setup: ["setup"] as const,
   zones: ["setup", "zones"] as const,
   projectSetup: (id: string) => ["setup", "project", id] as const,
+  push: ["push"] as const,
 };
 
 /** Retry network blips, never a 4xx: those will not change by asking again. */
@@ -389,5 +393,60 @@ export function useDeleteAgent() {
   return useMutation({
     mutationFn: (id: string) => api.deleteAgent(id),
     onSuccess: () => client.invalidateQueries({ queryKey: keys.agents }),
+  });
+}
+
+// ---- Push notifications (this device and the device list)
+
+export const usePushStatus = () => useQuery({ queryKey: keys.push, queryFn: api.pushStatus });
+
+export function useSubscribePush() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: async (body: SubscribePushRequest) => (await api.subscribePush(body)).subscription,
+    onSettled: () => client.invalidateQueries({ queryKey: keys.push }),
+  });
+}
+
+/** Optimistic: a checkbox flips at once, and flips back if the server refuses. */
+export function useUpdatePushSubscription() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: async ({ id, body }: { id: string; body: UpdatePushSubscriptionRequest }) => (await api.updatePushSubscription(id, body)).subscription,
+    onMutate: async ({ id, body }) => {
+      await client.cancelQueries({ queryKey: keys.push });
+      const before = client.getQueryData<PushStatus>(keys.push);
+      if (before) {
+        client.setQueryData<PushStatus>(keys.push, {
+          ...before,
+          subscriptions: before.subscriptions.map((sub) =>
+            sub.id === id
+              ? { ...sub, ...(body.label !== undefined ? { label: body.label } : {}), ...(body.hide_details !== undefined ? { hide_details: body.hide_details } : {}), events: { ...sub.events, ...body.events } }
+              : sub,
+          ),
+        });
+      }
+      return { before };
+    },
+    onError: (_error, _vars, context) => {
+      if (context?.before) client.setQueryData(keys.push, context.before);
+    },
+    onSettled: () => client.invalidateQueries({ queryKey: keys.push }),
+  });
+}
+
+export function useDeletePushSubscription() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) => api.deletePushSubscription(id),
+    onSettled: () => client.invalidateQueries({ queryKey: keys.push }),
+  });
+}
+
+export function useTestPush() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) => api.testPushSubscription(id),
+    onSettled: () => client.invalidateQueries({ queryKey: keys.push }),
   });
 }

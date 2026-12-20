@@ -58,6 +58,10 @@ when Cloudflare accepted it, 502 with `sent: false` and an `error` when it did n
 | `GET, POST /api/agents`, `GET, PATCH, DELETE /api/agents/:id` | Agents; the key is in the create response only |
 | `POST /api/agents/:id/revoke`, `POST /api/agents/:id/rotate` | Revoke; issue a new key (shown once) |
 | `GET /api/projects/:id/bounced`, `DELETE /api/projects/:id/bounced/:address` | Bounced addresses |
+| `GET /api/push` | `{ available, missing, public_key?, subscriptions }`: whether push is configured (`missing` names settings, never values), the VAPID public key for `PushManager.subscribe`, and every device |
+| `POST /api/push/subscriptions` | Add or update this device: `{ subscription: PushSubscription.toJSON(), old_endpoint?, label?, events?, hide_details? }` → 201 `{ subscription }`. 400 for an endpoint off the push-service allowlist or bad keys; 409 `push_unavailable` without a key; 409 past 20 devices |
+| `PATCH, DELETE /api/push/subscriptions/:id` | Change `label`, `events` (`inbound`, `drafts`, `delivery`: booleans) or `hide_details`; remove the device |
+| `POST /api/push/subscriptions/:id/test` | Send a test notification to that device: `{ delivered, removed, error }` |
 
 ## DNS checks
 
@@ -150,6 +154,50 @@ binding, with `run_worker_first` set, so every request reaches the Worker before
 - Panel responses carry a strict Content-Security-Policy (see `src/panel.ts` for why each part
   is there), `X-Frame-Options: DENY`, `nosniff`, `no-referrer` and COOP. `index.html` is `no-cache`;
   hashed files under `/assets/` are cached as immutable.
+
+- The installable-app files have fixed names (`PWA_FILES` in `src/panel.ts`): `/sw.js`,
+  `/manifest.webmanifest`, `/favicon.svg`, and `/icons/` with `apple-touch-icon.png`,
+  `icon-192.png`, `icon-512.png` and `icon-maskable-512.png`. Each has its own content type and
+  `no-cache`, and a missing one is a 404, never `index.html`.
+- The only paths served without the Access check are those four icons (`PUBLIC_FILES`): exact
+  match, GET and HEAD, always `image/png`. They match the owner's Access public path override
+  `/icons/*`. Anything else under `/icons/` still needs a valid Access token. Tests pin the list.
+
+## Push notifications
+
+`src/lib/webpush.ts` implements Web Push with WebCrypto alone: RFC 8291 message encryption
+(`aes128gcm`, RFC 8188), RFC 8292 VAPID (an ES256 JWT, reused per push service for up to 11 hours,
+since Apple asks for at most one new token an hour), and the RFC 8030 `TTL`, `Urgency` and `Topic`
+headers. `src/services/push.ts` stores devices (`push_subscriptions`, migration 0005) and sends.
+
+- **Configuration.** `VAPID_PRIVATE_KEY` (secret: a P-256 private JWK; the public key is derived
+  from it) and `VAPID_SUBJECT` (var: `mailto:` or `https:`). Without both, everything reports
+  `available: false` and nothing is sent.
+- **Triggers**, all best-effort, after the response (`ctx.waitUntil`), never able to throw into the
+  caller:
+  - inbound mail: only the run that stored a new row, and of the rows one message makes in a project
+    (one per envelope recipient) only the earliest;
+  - an agent's draft (not the owner's), in `createDraft`;
+  - a sent message's status first moving to `bounced` or `failed` from `sent` or `delivered`. A
+    repeated event, or `failed` then `bounced`, does not notify again. Send failures at send time are
+    shown to whoever sent and do not notify.
+- **Sending.** At most 20 devices per event, in parallel, 5-second timeout each, no redirects, response
+  body never read. 404 or 410 deletes the device; anything else increments `failure_count` and keeps
+  `last_error` (`HTTP 429`, `Timed out`). TTL: a day for mail and bounces, three days for drafts.
+  Topic: the first 32 base64url characters of SHA-256 of the event kind and thread (mail) or message
+  id, so an undelivered notification is replaced by a newer one for the same thread.
+- **Endpoints** accepted: `https:` on the default port, no credentials, host `fcm.googleapis.com`,
+  `updates.push.services.mozilla.com`, or a subdomain of `push.apple.com` or `notify.windows.com`.
+  `p256dh` must be a 65-byte uncompressed P-256 point, `auth` 16 bytes.
+- **Payload** (`PushPayload`): `{ v: 1, title, body, tag, open?: { view: "inbox" | "drafts" | "sent", id } }`,
+  extracted text only, cut to 80 and 140 characters, control and bidi-override characters removed.
+  With `hide_details` it carries no sender, subject, recipient or agent name.
+- **Service worker** (`ui/public/sw.js`, no build step): `push` always calls `showNotification`;
+  `notificationclick` focuses an open panel window and asks it to navigate, or opens a window. The
+  path is built only from `open.view` and a UUID, and is checked again by the panel; `/` otherwise.
+  `pushsubscriptionchange` subscribes again and posts `old_endpoint` so the device keeps its
+  settings. There is no `fetch` handler and no cache.
+- **No MCP tool.** Agents cannot list, add or trigger anything here.
 
 ## Connect an agent (`/mcp`)
 

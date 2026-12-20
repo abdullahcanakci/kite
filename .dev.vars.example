@@ -12,3 +12,7 @@ DEV_OWNER_EMAIL=owner@kite.example
 # CLOUDFLARE_ACCOUNT_ID=
 # KITE_WORKER_NAME=kite
 # KITE_EVENTS_QUEUE=kite-email-events
+# Optional: push notifications (README, "The installed app and push notifications"). A throwaway
+# P-256 private JWK for local tests only; in production it is a secret set by `npm run deploy:vapid`.
+# VAPID_PRIVATE_KEY={"kty":"EC","crv":"P-256","x":"...","y":"...","d":"..."}
+# VAPID_SUBJECT=mailto:owner@kite.example

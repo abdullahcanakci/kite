@@ -108,7 +108,13 @@ always safe):
    creates the D1 database and the R2 bucket. Later deploys find them by name.
 6. **Migrations.** Runs `wrangler d1 migrations apply DB --remote`. This comes after the deploy
    because the database exists only once the first deploy creates it.
-7. **Next steps.** Prints the checks below and what to do next.
+7. **Push key.** Runs `wrangler secret list`. If the Worker has no `VAPID_PRIVATE_KEY`, it makes a
+   P-256 key pair on your machine and stores it with `wrangler secret put`, on stdin, never shown.
+   It never replaces an existing key, because a new key would cut off every subscribed device. If the
+   list cannot be read, or setting the secret fails, it changes nothing and prints `npm run
+   deploy:vapid` to retry. The deploy itself is not undone or stopped. `npm run deploy:vapid` does
+   this step alone.
+8. **Next steps.** Prints the checks below and what to do next.
 
 Wrangler may ask two things. It asks before taking over a DNS record that already exists for your
 host, or a host another Worker uses. It also asks before applying migrations. Wrangler asks only
@@ -209,6 +215,64 @@ npm run deploy
 `npm run deploy` regenerates `wrangler.local.jsonc`, rebuilds the panel, deploys, and applies any
 new migrations.
 
+## The installed app and push notifications
+
+The panel can be installed as an app (Chrome, Edge and Android: the Install button on the panel's
+This device page, or the browser's menu; iPhone and iPad: Safari › Share › Add to Home Screen). It
+can also send push notifications to your devices for three things:
+
+- new inbound mail
+- an agent's draft waiting for your approval
+- an outbound message that bounced or failed
+
+**Turning push on.** `npm run deploy` creates the push key the first time (step 5, item 7). The contact
+address the push services see is `VAPID_SUBJECT` in `.env`, a `mailto:` address or an `https://`
+URL. It defaults to `https://<KITE_HOSTNAME>`. Without the key, the panel says push is not set up
+and sends nothing. Then, on each device: click the avatar (bottom of the rail on a computer, top
+right of the Inbox on a phone) › **This device** › **Turn on notifications**.
+
+**Cloudflare Access: make the app icons public.** Not every platform is known to send Access's
+cookie when it fetches an installed app's icons (iOS Add to Home Screen, Android install). Without
+it the icon would be Access's login page, so you'd see a blank or generic icon. The four icon PNGs
+are the logo, not data, so Kite serves them without sign-in. Add the matching override in Access:
+Zero Trust › Access controls › Applications › your Kite application › Edit › Destinations › Public
+path overrides › Manage public paths. Add the pattern `/icons/*` for your host, then select Apply,
+then Save.
+
+`/icons/` holds only `apple-touch-icon.png`, `icon-192.png`, `icon-512.png` and
+`icon-maskable-512.png`. The Worker serves exactly those four files without the Access check, and
+any other path under `/icons/` still needs sign-in. Everything else stays behind Access: the
+manifest (linked with `crossorigin="use-credentials"`), the service worker, and the panel itself.
+
+**What the lock screen shows.** By default:
+
+| Event | Title | Body |
+| --- | --- | --- |
+| New mail | Sender | `<project>: <subject>` |
+| Agent draft | `Draft from <agent>` | `<project>: <subject>` |
+| Bounce or failure | `Message bounced` or `Message failed` | `<project>: to <recipient>: <subject>` |
+
+Each device has **Hide details on the lock screen**. With it on, a notification says only "New mail
+in <project>", "Draft waiting in <project>", or "A message bounced in <project>". Notifications use
+extracted text only, cut to a short line, never message HTML. Tapping one opens that message in
+Kite. Each device can also choose which of the three events it gets.
+
+**Push keeps arriving after your Access session ends.** A device that turned notifications on keeps
+getting them until it is removed. Signing out of Access does not stop them. Every device is listed
+on the This device page with a **Remove** button. A device the push service reports gone is removed
+automatically. Removing a device on the device itself also unsubscribes the browser.
+
+**iPhone and iPad.** Notifications need iOS or iPadOS 16.4 or later, and only work in the app
+added to the Home Screen, not in a Safari tab. Open Kite from the Home Screen icon, then turn
+notifications on there. The Home Screen app keeps its own sign-in, separate from Safari's, so it
+signs in through Access once on its own.
+
+**Session ended inside the installed app.** An installed app has no reload button. When Kite stops
+answering, or Access asks you to sign in again, the panel shows **Sign in again**, which reloads
+the page through Access. Access sessions last 24 hours unless the application sets otherwise. A
+longer session duration on the Kite application means signing in less often in the installed app;
+how long is your choice.
+
 ## Local development
 
 Copy `.dev.vars.example` to `.dev.vars` (never committed). To skip Access on your machine, leave
@@ -255,10 +319,12 @@ npm run ui:build
 
 ## Security notes
 
-- **Behind Access:** the panel, every static file and `/api/*`. The Worker also verifies the Access
+- **Behind Access:** the panel, every static file except the four app icons in `/icons/`, and
+  `/api/*`. The Worker also verifies the Access
   token itself (`src/auth/access.ts`). A request that gets past Access without a valid token still
   gets a 401.
-- **Not behind Access:** `/mcp`, which needs a Kite agent key. Keys are stored only as SHA-256
+- **Not behind Access:** the four app icon PNGs (exact paths, see "The installed app and push
+  notifications"), and `/mcp`, which needs a Kite agent key. Keys are stored only as SHA-256
   hashes, scoped per project and sender address, and can be revoked. Inbound mail reaches the
   Worker through Email Routing, not HTTP.
 - **workers.dev and preview URLs are off.** Access guards only your host, so the generated config
@@ -269,6 +335,10 @@ npm run ui:build
   Queues in the account; keep it out of the repository. Kite's setup token is a Worker secret; see
   step 7 for what it can do. Never put either in a committed file.
 - **`DEV_OWNER_EMAIL`** works only for `localhost` requests, and `npm run deploy` never sets it.
+- **Push notifications** go to devices outside Access, so only the owner can add a device (through
+  `/api`). Agents have no MCP tool for push. Kite sends only to the known push services' hosts over
+  https, and never follows a redirect. The push key is a Worker secret that is never logged,
+  returned or stored in D1. See "The installed app and push notifications".
 
 ## Known gaps
 

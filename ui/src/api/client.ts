@@ -21,7 +21,12 @@ import type {
   ProjectListResponse,
   ProjectResponse,
   ProjectSetupResponse,
+  PushStatusResponse,
+  PushSubscriptionResponse,
+  PushTestResponse,
   RunSetupRequest,
+  SubscribePushRequest,
+  UpdatePushSubscriptionRequest,
   RunSetupResponse,
   SetupAvailabilityResponse,
   ZoneListResponse,
@@ -190,4 +195,11 @@ export const api = {
   revokeAgent: (id: string) => request<AgentResponse>("POST", `/agents/${enc(id)}/revoke`),
   /** A new key; the old one stops working. Shown once, like at creation. */
   rotateAgentKey: (id: string) => request<AgentKeyResponse>("POST", `/agents/${enc(id)}/rotate`),
+
+  pushStatus: () => request<PushStatusResponse>("GET", "/push"),
+  subscribePush: (body: SubscribePushRequest) => request<PushSubscriptionResponse>("POST", "/push/subscriptions", { body }),
+  updatePushSubscription: (id: string, body: UpdatePushSubscriptionRequest) =>
+    request<PushSubscriptionResponse>("PATCH", `/push/subscriptions/${enc(id)}`, { body }),
+  deletePushSubscription: (id: string) => request<void>("DELETE", `/push/subscriptions/${enc(id)}`),
+  testPushSubscription: (id: string) => request<PushTestResponse>("POST", `/push/subscriptions/${enc(id)}/test`),
 };

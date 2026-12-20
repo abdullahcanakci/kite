@@ -10,6 +10,7 @@ import type { DnsCheckResult } from "../services/dns";
 import type { AuthorKind, MessageCounts, MessageDetail, MessageDirection, MessagePage } from "../services/messages";
 import type { OutboundResult } from "../services/outbound";
 import type { Address, Project, ProjectDetail } from "../services/projects";
+import type { PushEventKind, PushStatus, PushSubscriptionView, PushTestResult } from "../services/push";
 import type { ProjectSetup, SetupAvailability, SetupRunResult, SetupStepKey, Zone } from "../services/setup";
 import type { RenderedTemplate, Template } from "../services/templates";
 
@@ -30,6 +31,7 @@ export type {
 } from "../services/messages";
 export type { OutboundResult } from "../services/outbound";
 export type { Address, Project, ProjectDetail, ProjectStatus } from "../services/projects";
+export type { PushEventKind, PushPayload, PushStatus, PushSubscriptionView, PushTestResult } from "../services/push";
 export type { ProjectSetup, SetupAvailability, SetupStatus, SetupStep, SetupStepKey, Zone } from "../services/setup";
 export type { RenderedTemplate, Template } from "../services/templates";
 
@@ -260,3 +262,32 @@ export type AgentKeyResponse = AgentWithKey;
 export interface BouncedListResponse {
   bounced: BouncedAddress[];
 }
+
+// ---- Push notifications (owner only; no MCP tool)
+
+/** GET /api/push. `public_key` (VAPID, base64url) only when `available`; `missing` names settings, never values. */
+export type PushStatusResponse = PushStatus;
+
+/** POST /api/push/subscriptions: the browser's `PushSubscription.toJSON()` plus this device's settings. */
+export interface SubscribePushRequest {
+  subscription: { endpoint: string; keys: { p256dh: string; auth: string } };
+  /** The endpoint this subscription replaces, after `pushsubscriptionchange`; that device keeps its settings. */
+  old_endpoint?: string;
+  label?: string;
+  events?: Partial<Record<PushEventKind, boolean>>;
+  hide_details?: boolean;
+}
+
+/** PATCH /api/push/subscriptions/:id. Omitted fields keep their value. */
+export interface UpdatePushSubscriptionRequest {
+  label?: string;
+  events?: Partial<Record<PushEventKind, boolean>>;
+  hide_details?: boolean;
+}
+
+export interface PushSubscriptionResponse {
+  subscription: PushSubscriptionView;
+}
+
+/** POST /api/push/subscriptions/:id/test: what the push service answered. `removed`: it said the device is gone. */
+export type PushTestResponse = PushTestResult;

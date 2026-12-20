@@ -8,6 +8,7 @@ import { AgentsScreen } from "./screens/agents/AgentsScreen";
 import { ComposeScreen } from "./screens/compose/ComposeScreen";
 import { ReplyScreen } from "./screens/compose/Reply";
 import { DraftEditScreen } from "./screens/drafts/DraftEditScreen";
+import { DeviceScreen } from "./screens/device/DeviceScreen";
 import { DraftsScreen } from "./screens/drafts/DraftsScreen";
 import { InboxScreen } from "./screens/inbox/InboxScreen";
 import { AddProject } from "./screens/projects/AddProject";
@@ -20,14 +21,15 @@ import { AuthGate } from "./shell/AuthGate";
 import { ErrorBoundary } from "./shell/ErrorBoundary";
 
 /**
- * One QueryClient per app. Any 401 means the Access session is gone, so /api/me is asked again and
- * AuthGate shows the sign-in screen.
+ * One QueryClient per app. A 401 (or no answer at all) can mean the Access session is gone, so /api/me
+ * is asked again and AuthGate shows the sign-in screen if it fails too.
  */
 export function createQueryClient(): QueryClient {
   const client: QueryClient = new QueryClient({
     queryCache: new QueryCache({
       onError: (error, query) => {
-        if (error instanceof ApiRequestError && error.status === 401 && query.queryKey[0] !== keys.me[0]) {
+        // Status 0 too: an expired Access session answers fetch with a cross-site redirect it cannot follow.
+        if (error instanceof ApiRequestError && (error.status === 401 || error.status === 0) && query.queryKey[0] !== keys.me[0]) {
           void client.invalidateQueries({ queryKey: keys.me });
         }
       },
@@ -62,6 +64,7 @@ export function AppRoutes() {
       <Route path="/projects/new" element={<AddProject />} />
       <Route path="/projects/:projectId" element={<ProjectsScreen />} />
       <Route path="/projects/:projectId/setup/:step" element={<AddProject />} />
+      <Route path="/device" element={<DeviceScreen />} />
       <Route path="*" element={<NotFound />} />
     </Routes>
   );

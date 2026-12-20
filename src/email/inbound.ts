@@ -4,6 +4,7 @@ import { htmlToText, newId, normalizeAddress, now, oneLine, previewOf } from "..
 import { first, marks, run } from "../services/db";
 import { type AttachmentInfo, bodyKey, type MessageBody, rawKey } from "../services/messages";
 import { routeFor } from "../services/projects";
+import { notify } from "../services/push";
 
 /** Cloudflare's inbound limit. */
 export const MAX_INBOUND_BYTES = 25 * 1024 * 1024;
@@ -96,7 +97,7 @@ async function parentOf(env: Env, projectId: string, ids: string[]): Promise<{ i
  * The email() handler. Runs once per envelope recipient and may be retried, so it stores each
  * (Message-ID, recipient) once. Nothing taken from the message is used in a storage key or as SQL.
  */
-export async function handleInbound(message: ForwardableEmailMessage, env: Env, _ctx?: ExecutionContext): Promise<void> {
+export async function handleInbound(message: ForwardableEmailMessage, env: Env, ctx?: ExecutionContext): Promise<void> {
   const recipient = oneLine(message.to).toLowerCase();
   const route = await routeFor(env, recipient);
   if (!route) {
@@ -152,6 +153,25 @@ export async function handleInbound(message: ForwardableEmailMessage, env: Env, 
     await env.MAIL.delete([raw, bodyObject]);
     return;
   }
+
+  // Push, after the response; never able to fail or retry this handler. Only a run that stored a row
+  // gets here, and of the rows one message makes in a project (one per envelope recipient) only the
+  // first notifies.
+  const event = { kind: "inbound" as const, projectId: project.id, messageId: id, threadId: parent?.thread_id ?? id, from: fromAddressOf(parsed, message.from), subject };
+  const notifyOnce = async () => {
+    try {
+      const earliest = await first<{ id: string }>(
+        env.DB,
+        "SELECT id FROM messages WHERE direction = 'in' AND project_id = ? AND header_message_id = ? ORDER BY created_at, id LIMIT 1",
+        project.id, headerId,
+      );
+      if (earliest?.id === id) await notify(env, event);
+    } catch {
+      // notify() never throws; this guards the lookup.
+    }
+  };
+  if (ctx) ctx.waitUntil(notifyOnce());
+  else await notifyOnce();
 
   if (address.copy_to) {
     try {

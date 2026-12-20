@@ -1,4 +1,4 @@
-import { screen } from "@testing-library/react";
+import { screen, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { baseRoutes, mockApi, projectA, projectDetail, renderApp } from "./utils";
 
@@ -36,7 +36,9 @@ describe("app shell", () => {
       expect(screen.getByRole("link", { name })).toBeTruthy();
     }
     expect(screen.getByRole("link", { name: "Inbox" }).getAttribute("aria-current")).toBe("page");
-    expect(nav.querySelector("[aria-label='Signed in as owner@kite.example']")).toBeTruthy();
+    // The avatar is a link to This device now; its name still says who is signed in.
+    const avatar = within(nav).getByRole("link", { name: "This device and notifications, signed in as owner@kite.example" });
+    expect(avatar.getAttribute("href")).toBe("/device");
   });
 
   it("has no placeholder screens left: New message is a real form with a back arrow", async () => {

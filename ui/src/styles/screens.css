@@ -1147,3 +1147,91 @@
   gap: var(--sp-1);
   min-width: 0;
 }
+
+/* ---- This device (install, notifications, device list) */
+.device-page {
+  max-width: 760px;
+}
+
+.device-settings .fieldset {
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.row-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-3);
+}
+
+.device-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-4);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.device-row {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.device-row-main {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+  min-width: 0;
+}
+
+.device-row-name {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-3);
+  font-weight: 600;
+}
+
+.danger-text {
+  color: var(--c-danger);
+}
+
+/* The avatar that opens This device: in the rail on desktop, in the Inbox header on a phone. */
+.device-link {
+  text-decoration: none;
+}
+
+.device-link.active,
+.device-link:hover {
+  box-shadow: 0 0 0 3px var(--c-accent-tint);
+}
+
+.device-link-phone {
+  display: none;
+}
+
+@media (max-width: 640px) {
+  .device-link-phone {
+    display: inline-flex;
+    width: var(--icon-btn);
+    height: var(--icon-btn);
+    margin-top: 0;
+  }
+
+  .device-row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+}
+
+/* Lost connection after signing in: shown above the panel, which stays as it was. */
+.session-banner {
+  position: sticky;
+  top: 0;
+  z-index: 40;
+  padding: var(--sp-3);
+  background: var(--c-bg);
+}

@@ -20,7 +20,6 @@ interface Entry {
  * mail is not modelled by the backend yet.
  */
 export function Nav() {
-  const owner = useOwner();
   const counts = useCounts();
   const draftCount = counts.data?.drafts_pending ?? 0;
   const draftText = draftCount > 99 ? "99+" : String(draftCount);
@@ -48,12 +47,23 @@ export function Nav() {
       {manage.map((entry) => (
         <NavItem key={entry.to} entry={entry} />
       ))}
-      {owner.email && (
-        <span className="nav-avatar" role="img" aria-label={`Signed in as ${owner.email}`} title={`Signed in as ${owner.email}`}>
-          {owner.email.charAt(0).toUpperCase()}
-        </span>
-      )}
+      <DeviceLink />
     </nav>
+  );
+}
+
+/**
+ * The owner's avatar, a link to This device (install, notifications, devices). At the bottom of the
+ * rail on desktop; the phone's tab bar has no room, so `phone` puts one in the Inbox header instead.
+ */
+export function DeviceLink({ phone = false }: { phone?: boolean }) {
+  const owner = useOwner();
+  if (!owner.email) return null;
+  const name = `This device and notifications, signed in as ${owner.email}`;
+  return (
+    <NavLink to="/device" className={["nav-avatar", "device-link", phone ? "device-link-phone" : ""].filter(Boolean).join(" ")} aria-label={name} title={name}>
+      <span aria-hidden="true">{owner.email.charAt(0).toUpperCase()}</span>
+    </NavLink>
   );
 }
 

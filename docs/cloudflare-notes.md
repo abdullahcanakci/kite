@@ -468,3 +468,127 @@ Read from the HTML standard and CSP3 on 2026-12-20; checked in Chromium 159, not
 - In Firefox and Safari: a message with inline styles and a data: image renders inside the panel's
   sandboxed srcdoc frame under the panel's CSP.
 
+
+## Installable panel
+
+Read on 2026-12-20. Labels: DOCUMENTED (a spec, a vendor's docs or the source), SEEN (checked
+locally), INFERRED (neither).
+
+- **Install without a fetch handler.** Chrome "removed the requirement to have a service worker that
+  implements the fetch() method for installation from the menu, since version 108 on mobile and 112
+  on Desktop" (developer.chrome.com/blog/update-install-criteria). The current criteria for the
+  install prompt list HTTPS and a manifest with `short_name` or `name`, 192 and 512 px icons,
+  `start_url`, `display` (`standalone` and others), and no `prefer_related_applications`; no service
+  worker (web.dev/articles/install-criteria). DOCUMENTED. The 2023 post also said the automatic
+  prompt "still requires the presence of a fetch() handler". SEEN on 2026-12-20, local `wrangler
+  dev`, Chrome 159 driven by Playwright: `beforeinstallprompt` fired with Kite's service worker, which
+  has no fetch handler. `Page.getInstallabilityErrors` returned none, and the manifest parsed with no
+  errors. So Kite's service worker has no fetch handler and caches nothing.
+- **Manifest fetch.** HTML/the manifest spec fetch it with the `<link>`'s CORS settings credentials
+  mode (w3.org/TR/appmanifest, "obtaining a manifest"). `crossorigin="use-credentials"` sends
+  cookies (MDN `<link>`, `crossorigin`). Kite uses it, so the same-origin request carries the
+  `CF_Authorization` cookie. DOCUMENTED. Chromium's default without the attribute is no cookies.
+  INFERRED from widespread reports, not checked, and irrelevant with the attribute.
+- **Manifest icons.** "To fetch a manifest image resource": a new request with destination
+  `image` and the manifest's document as client (w3.org/TR/appmanifest). A new request's credentials
+  mode is `same-origin` by default (Fetch), so a same-origin icon carries the cookie. DOCUMENTED for
+  the spec. INFERRED for Chrome on Android and desktop.
+- **Android WebAPK.** Chrome sends the icon's bytes to the minting server (`image_data` in
+  `components/webapk/webapk.proto`: "Actual bytes of the image"), so the server need not fetch an
+  icon behind Access. DOCUMENTED (Chromium source). INFERRED that the bytes are always sent.
+- **iOS `apple-touch-icon`.** How Safari fetches it for Add to Home Screen, and with which cookies,
+  is not documented. A related WebKit report (bug 247947) has Safari showing a letter icon when the
+  favicon request got a 401 behind HTTP basic auth. INFERRED: the Home Screen icon may fall back to a
+  generic one. That is cosmetic: nothing is exposed and installation still works.
+- **Service worker script.** Its fetch is same-origin, so it carries the cookie. Its redirect mode
+  is "error" (w3.org ServiceWorker, Update algorithm: "Set request's redirect mode to error").
+  DOCUMENTED. So after the Access session ends, an update check gets Access's redirect, fails, and
+  the installed worker keeps running unchanged. The push event needs no fetch.
+- **Decision (2026-12-20).** Icon fetching behind Access is UNKNOWN for iOS and the Android install
+  flow, so the four icon PNGs are public. Each is an exact path in `PUBLIC_FILES` (`src/panel.ts`),
+  GET/HEAD only and always `image/png`, with a 404 rather than `index.html` when one is missing.
+  They all live in `/icons/`, which holds nothing else, so the owner adds one Access **Public path
+  override**, `/icons/*`. The docs: "Use /health for an exact path or /assets/* to match paths under
+  /assets/"; "A pattern does not include an implicit wildcard"; matching requests "skip Access
+  authentication and all Access policy checks"
+  (developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/self-hosted-public-app/,
+  DOCUMENTED). The Worker's own list is exact, so any other path under `/icons/` arrives without a
+  token and gets the 401 page. Whether Access adds `Cf-Access-Jwt-Assertion` to a public-path
+  request is not documented. The public icons do not depend on it.
+- The manifest stays behind Access, linked with `crossorigin="use-credentials"`. MDN (relayed by
+  the lead, not read by me): "If the manifest requires credentials to fetch, the crossorigin
+  attribute must be set to use-credentials, even if the manifest file is in the same origin." The
+  service worker and favicon stay behind Access too.
+- **Access cookie.** `CF_Authorization` on the application domain, SameSite "Admin choice (Default:
+  None)". Same-origin requests send it in any SameSite mode (developers.cloudflare.com,
+  authorization-cookie). DOCUMENTED.
+- **iOS Home Screen apps** keep their storage apart from Safari, so the installed app signs in
+  through Access once on its own. INFERRED; listed as unverified in the README.
+
+## Web Push
+
+Read on 2026-12-20: RFC 8030, 8188, 8291 and 8292 (rfc-editor.org); Apple's "Sending web push
+notifications in web apps and browsers"; WebKit's "Web Push for Web Apps on iOS and iPadOS"; and
+Chromium's `push_messaging_constants.cc` via search.
+
+- **Encryption** matches the RFC 8291 Section 5 example byte for byte (`test/webpush.test.ts`). The
+  example's request says `Content-Length: 145`, but its body decodes to 144 octets (86 header + 41
+  text + 1 delimiter + 16 tag). The test checks the bytes.
+- **Apple**: web push on iOS and iPadOS 16.4 or later, "Home Screen web apps" only. Permission
+  is asked "in response to direct user interaction"; Apple says to call the subscribe method
+  "immediately from the gesture's event handler". "If your network infrastructure limits which URLs
+  your server can access, allow access for `https://*.push.apple.com`." "Don't refresh your JWT more
+  frequently than once per hour." It rejects a TTL that "isn't a positive number" (`BadTtl`), and a
+  JWT whose "subject claim isn't a URL or `mailto:`". It answers 410 for an expired device token and
+  404 for an invalid path. DOCUMENTED. Kite: subscribe straight from the tap, TTL at least 1, the JWT
+  reused per push service until an hour before its 12-hour expiry (per isolate, so other isolates may
+  sign their own), and `VAPID_SUBJECT` required.
+- **Hosts.** Chromium's production endpoint is `https://fcm.googleapis.com/fcm/send/`, and
+  `jmt17.google.com` is its staging endpoint (`push_messaging_constants.cc`). DOCUMENTED via search
+  result, not opened. Mozilla uses `updates.push.services.mozilla.com` and Edge uses
+  `*.notify.windows.com` (e.g. `wns2-*.notify.windows.com`): INFERRED from common subscriptions, not
+  read in their docs today.
+- **SEEN locally** (2026-12-20, `wrangler dev` with a throwaway key, Chrome 159 under Playwright,
+  real FCM):
+  - On a clean profile, "Turn on notifications" subscribed in about 2 seconds. The endpoint was on
+    `fcm.googleapis.com`, and the panel registered it (201).
+  - "Send a test notification" got a 2xx from FCM. The notification reached Chromium, and `sw.js`
+    decrypted and showed it. That covers encryption, VAPID and FCM end to end.
+  - Inbound mail posted to the local email handler twice (the same Message-ID) produced one
+    notification. It showed the sender, `Northwind: <subject>`, and the path `/inbox/<id>`. With
+    "Hide details" on, the next one said "Kite / New mail in Northwind".
+  - An earlier run on a profile that had already been used is unexplained. The first tap made no
+    subscription and no error within 6 seconds. A test push there got a 2xx from FCM but never
+    arrived, and the browser later reported no subscription. Not reproduced on a clean profile.
+  - Push events dispatched over CDP showed `/` for a hostile `open`, and the generic notification for
+    a non-JSON body.
+  - Not checked: tapping a notification. Automation cannot click an OS notification.
+- **Deploying the key.** Read from wrangler 4.176's source (`wrangler-dist/cli.js`): `wrangler secret
+  list` prints JSON by default (`format` default `"json"`, no banner), and fails with "Worker ... not
+  found" before the first deploy. `wrangler secret put` reads the value from stdin when stdin is not a
+  TTY and trims trailing whitespace. If the Worker does not exist, it offers to create a draft
+  Worker. DOCUMENTED (source). So `scripts/deploy.mjs` lists secrets after the deploy and writes only
+  when the list was read and has no `VAPID_PRIVATE_KEY`. Not run against a real account.
+
+### Only real devices can verify (2026-12-20)
+
+Push and the installed app on the owner's devices. Nothing here can be checked locally or in
+tests:
+
+- **Install on iOS** (Safari › Share › Add to Home Screen): the Home Screen icon comes from
+  `/icons/apple-touch-icon.png` once the `/icons/*` public path override is in place, and the app
+  opens standalone at `/`.
+- **Install on Android** (Chrome's install prompt or menu): the icon and the maskable icon appear,
+  and the app opens standalone.
+- **Push on each platform**: Android Chrome, desktop Chrome/Edge, Firefox, macOS Safari, and the
+  iOS/iPadOS 16.4+ Home Screen app. Check that a notification arrives for new mail, an agent draft
+  and a bounce, that "Hide details" hides the sender and subject on the lock screen, and that
+  tapping it opens the message in the app.
+- **Access login inside the installed app**: the first launch goes through Access, including a
+  one-time PIN read from Mail while the app is in the background on iOS. The iOS Home Screen app
+  keeps its own sign-in, separate from Safari's.
+- **Session expiry inside the installed app**: once the Access session ends, the app shows "Sign
+  in again", and that leads through Access and back to the panel.
+- **`pushsubscriptionchange`** re-registering a device on its own, through Access.
+- **Layout**: on iOS the bottom tab bar clears the home indicator (`viewport-fit` is left at its
+  default, so iOS keeps content out of the unsafe area).

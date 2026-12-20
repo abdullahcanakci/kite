@@ -26,4 +26,12 @@ export interface Env {
   KITE_WORKER_NAME?: string;
   /** Name (or 32-hex id) of the queue delivery events go to. Default "kite-email-events". */
   KITE_EVENTS_QUEUE?: string;
+
+  /*
+   * Web Push (src/services/push.ts). Without both, push reports itself unavailable and sends nothing.
+   */
+  /** Secret: a P-256 private key as a JWK string (`npm run deploy:vapid` makes and sets one). Never logged, returned or stored. */
+  VAPID_PRIVATE_KEY?: string;
+  /** Contact for the push services: a mailto: or https: URL. The deploy script sets it from .env. */
+  VAPID_SUBJECT?: string;
 }

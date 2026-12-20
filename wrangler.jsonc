@@ -32,6 +32,9 @@
   //   CLOUDFLARE_ACCOUNT_ID  the account the project zones are in
   //   KITE_WORKER_NAME       this Worker's name, which routing rules point at (default "kite")
   //   KITE_EVENTS_QUEUE      the delivery events queue (default "kite-email-events")
+  // Optional, for push notifications (docs/reference.md, "Push notifications"):
+  //   VAPID_PRIVATE_KEY      secret: a P-256 private JWK; `npm run deploy:vapid` creates and sets it
+  //   VAPID_SUBJECT          mailto: or https: contact for the push services (from .env; default https://KITE_HOSTNAME)
   // Local development only:
   //   DEV_OWNER_EMAIL     act as this owner on localhost when Access is not configured
 
