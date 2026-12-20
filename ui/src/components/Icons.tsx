@@ -24,11 +24,14 @@ function Stroke({ size = 20, children, view = 20, width = 1.6 }: IconProps & { c
   );
 }
 
-export function LogoMark({ size = 24 }: IconProps) {
+export function LogoMark({ size = 28 }: IconProps) {
   return (
-    <svg aria-hidden="true" focusable="false" width={size} height={size} viewBox="0 0 22 22">
-      <path d="M11 1 19 9 11 21 3 9Z" fill="var(--c-accent)" />
-      <path d="M3 9h16M11 1v20" stroke="var(--c-bg)" strokeWidth="1.2" />
+    <svg aria-hidden="true" focusable="false" width={size} height={size} viewBox="230 215 780 820">
+      <path fill="#FB7133" d="M568 925 C542 969 510 975 458 956 C389 932 342 931 308 962 C295 974 284 991 281 1003 Q280 1010 286 1009 C292 1009 299 997 309 988 C344 956 390 966 444 987 C511 1016 555 1011 590 939 Z" />
+      <path fill="#FB7133" d="M424 458 L720 251 Q749 231 773 256 L923 465 L692 613 Q668 628 644 611 Z" />
+      <path fill="#FB7133" d="M411 469 L607 610 L482 752 L386 535 Q375 508 393 486 Q401 477 411 469 Z" />
+      <path fill="#FB7133" d="M727 612 L931 477 L958 517 Q979 545 955 571 L811 723 Z" />
+      <path fill="#DC521C" d="M490 766 L621 620 L646 640 Q668 654 690 639 L714 623 L799 735 L596 936 Q578 953 562 937 Z" />
     </svg>
   );
 }
