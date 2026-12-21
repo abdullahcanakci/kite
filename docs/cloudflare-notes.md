@@ -173,6 +173,8 @@ D1 writes that change nothing. The API allows 1200 requests per 5 minutes per to
 
 ### To verify on a real account
 
+**Status, 2026-12-20:** the first real deployment ran the setup automation with an API token and the owner reported every step working, including delivery events for ordinary recipients and the catch-all rule. The list below is kept as the record of what was uncertain beforehand; none of it was inspected item by item.
+
 - First: the event subscription body with `source.type: "email.sending"` is accepted (the least
   certain call; a failure is a `failed` step whose hint gives the dashboard and wrangler alternative),
   that `events` takes the short names, and whether events arrive for ordinary recipients (see
@@ -404,6 +406,8 @@ wrangler.local.jsonc`) or the whole `npm run deploy`. INFERRED trade-off, our ch
 
 ### To verify on the first deploy
 
+**Status, 2026-12-20:** the first real deployment succeeded with `wrangler login` by following the README, and the panel, Access with the `/mcp` public path, sending and MCP work there (owner's report). Item 3, deploying with an API token, has not been tried. The list is kept as the record of what was uncertain beforehand.
+
 In rough order of likelihood to fail:
 
 1. The Custom Domain attaches and gets a certificate (a few minutes); a host with an existing
@@ -487,6 +491,8 @@ Read from the HTML standard and CSP3 on 2026-12-20; checked in Chromium 159, not
   part from `/api` and passes it into the frame as a `data:` URL ("Images in mail" below).
 
 ### To verify on a real deploy
+
+**Status, 2026-12-20:** the panel is live behind Access on the first real deployment and the owner reported message rendering working across browsers. The three checks below were not run one by one.
 
 - A navigation request (open a deep link in a fresh browser session) to the panel reaches the
   Worker: without an Access session Cloudflare Access sends you to sign in; with a request that gets
