@@ -14,13 +14,15 @@ export interface Call {
   credentials: RequestCredentials | undefined;
 }
 
-type Handler = (call: Call, match: RegExpMatchArray) => { status?: number; body?: unknown } | undefined;
+/** `response`: answered as given (e.g. image bytes) instead of JSON. */
+type Answer = { status?: number; body?: unknown; response?: () => Response };
+type Handler = (call: Call, match: RegExpMatchArray) => Answer | undefined;
 
 /**
  * A fake /api. Routes are "METHOD /path-regex"; the first match answers. Unmatched requests get 404
  * in the API's error shape, so a missing mock shows up as a visible error, not a hang.
  */
-export function mockApi(routes: Record<string, Handler | { status?: number; body?: unknown }>) {
+export function mockApi(routes: Record<string, Handler | Answer>) {
   const calls: Call[] = [];
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
     const url = new URL(String(input), "http://kite.example");
@@ -40,6 +42,7 @@ export function mockApi(routes: Record<string, Handler | { status?: number; body
       if (!match) continue;
       const answer = typeof handler === "function" ? handler(call, match) : handler;
       if (!answer) continue;
+      if (answer.response) return answer.response();
       const status = answer.status ?? 200;
       if (status === 204) return new Response(null, { status });
       return new Response(JSON.stringify(answer.body ?? {}), { status, headers: { "Content-Type": "application/json" } });
@@ -167,4 +170,6 @@ export const detail = (over: Partial<MessageDetail> = {}): MessageDetail => ({
 export const baseRoutes = {
   "GET /api/me": { body: { email: "owner@kite.example" } },
   "GET /api/counts": { body: { drafts_pending: 0 } },
+  // Senders whose remote images load automatically: none, unless a test says otherwise.
+  "GET /api/projects/[^/]+/image-senders": { body: { senders: [] } },
 };

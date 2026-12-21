@@ -239,7 +239,8 @@ export async function deleteProject(env: Env, actor: Actor, id: string, deps: Cl
       await run(env.DB, "UPDATE addresses SET routing_rule_id = NULL WHERE id = ?", address.id);
     }
   }
-  for (const prefix of [`raw/${id}/`, `body/${id}/`]) {
+  // cache/: remote images fetched for the panel (src/services/images.ts).
+  for (const prefix of [`raw/${id}/`, `body/${id}/`, `cache/${id}/`]) {
     let cursor: string | undefined;
     do {
       const page = await env.MAIL.list({ prefix, cursor });

@@ -706,6 +706,16 @@ select.control {
   gap: var(--sp-3);
 }
 
+/* The images line above a message: what was blocked, "Show images", and what that reveals. */
+.message-frame-note {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--sp-1) var(--sp-3);
+  min-width: 0;
+  flex: 1 1 260px;
+}
+
 .message-frame-iframe,
 .message-frame-text {
   width: 100%;

@@ -2,6 +2,7 @@ import { type Context, Hono } from "hono";
 import { ownerFromRequest } from "../auth/access";
 import type { Actor } from "../auth/actor";
 import type { Env } from "../env";
+import { imageHeaders } from "../lib/images";
 import { AppError, badRequest } from "../lib/util";
 import {
   createAgent,
@@ -15,6 +16,14 @@ import {
 import { approveConnect, beginConnect, denyConnect, type ServiceResult } from "../services/connect";
 import { clearBounced, listBounced } from "../services/delivery";
 import { checkProjectDns } from "../services/dns";
+import {
+  addImageSender,
+  getInlineImage,
+  getRemoteImage,
+  listImageSenders,
+  removeImageSender,
+  type ServedImage,
+} from "../services/images";
 import {
   countMessages,
   getMessage,
@@ -57,6 +66,8 @@ import {
 import type {
   ApiError,
   DnsCheckResponse,
+  ImageSenderListResponse,
+  ImageSenderResponse,
   ProjectSetupResponse,
   PushStatusResponse,
   PushSubscriptionResponse,
@@ -130,7 +141,8 @@ export const api = new Hono<ApiEnv>().basePath("/api");
 // Registered first, so every response gets them: errors, 401s and 404s included.
 api.use("*", async (c, next) => {
   await next();
-  c.res.headers.set("Cache-Control", "no-store");
+  // Only the image routes set their own (private, immutable content); everything else is no-store.
+  if (!c.res.headers.has("Cache-Control")) c.res.headers.set("Cache-Control", "no-store");
   c.res.headers.set("X-Content-Type-Options", "nosniff");
 });
 
@@ -262,6 +274,21 @@ api.post("/projects/:id/templates/:templateId/render", async (c) =>
 
 // ---- Messages
 
+/**
+ * An image response. The image routes are GETs that make the Worker fetch or parse something, so a
+ * request another site started (an <img> on its page) is refused when the browser says so.
+ */
+function imageResponse(image: ServedImage): Response {
+  return new Response(image.bytes, { headers: imageHeaders(image.type, image.bytes.byteLength) });
+}
+
+function refuseCrossSite(c: Ctx) {
+  const site = c.req.header("Sec-Fetch-Site");
+  if (site !== undefined && site !== "same-origin" && site !== "none") {
+    throw new AppError(403, "cross_origin", "Cross-site requests are not allowed");
+  }
+}
+
 api.get("/messages", async (c) => c.json(await listMessages(c.env, c.get("actor"), messageFilter(c))));
 api.get("/messages/:id", async (c) => c.json({ message: await getMessage(c.env, c.get("actor"), c.req.param("id")) }));
 api.get("/messages/:id/raw", async (c) => {
@@ -274,6 +301,15 @@ api.get("/messages/:id/raw", async (c) => {
       "Content-Security-Policy": "default-src 'none'; sandbox",
     },
   });
+});
+
+api.get("/messages/:id/inline/:cid", async (c) => {
+  refuseCrossSite(c);
+  return imageResponse(await getInlineImage(c.env, c.get("actor"), c.req.param("id"), c.req.param("cid")));
+});
+api.get("/messages/:id/remote-image", async (c) => {
+  refuseCrossSite(c);
+  return imageResponse(await getRemoteImage(c.env, c.get("actor"), c.req.param("id"), c.req.query("url")));
 });
 
 api.post("/messages", async (c) => {
@@ -321,6 +357,21 @@ function withCookies<T>(c: Ctx, result: ServiceResult<T>): Response {
 api.post("/oauth/authorize", async (c) => withCookies(c, await beginConnect(c.env, c.get("actor"), c.req.raw, (await body(c)).query)));
 api.post("/oauth/approve", async (c) => withCookies(c, await approveConnect(c.env, c.get("actor"), c.req.raw, await body(c))));
 api.post("/oauth/deny", async (c) => withCookies(c, await denyConnect(c.env, c.get("actor"), c.req.raw, await body(c))));
+
+// ---- Senders whose remote images load automatically (owner only; no MCP tool)
+
+api.get("/projects/:id/image-senders", async (c) => {
+  const result: ImageSenderListResponse = { senders: await listImageSenders(c.env, c.get("actor"), c.req.param("id")) };
+  return c.json(result);
+});
+api.post("/projects/:id/image-senders", async (c) => {
+  const result: ImageSenderResponse = { sender: await addImageSender(c.env, c.get("actor"), c.req.param("id"), await body(c)) };
+  return c.json(result, 201);
+});
+api.delete("/projects/:id/image-senders/:address", async (c) => {
+  await removeImageSender(c.env, c.get("actor"), c.req.param("id"), c.req.param("address"));
+  return c.body(null, 204);
+});
 
 // ---- Bounces
 

@@ -16,6 +16,8 @@ import type {
   CreateTemplateRequest,
   DnsCheckResponse,
   DraftResponse,
+  ImageSenderListResponse,
+  ImageSenderResponse,
   MeResponse,
   MessageListQuery,
   MessageListResponse,
@@ -176,6 +178,10 @@ export const api = {
   getMessage: (id: string) => request<MessageResponse>("GET", `/messages/${enc(id)}`),
   /** The .eml download. A plain link: the browser downloads it with Access's cookie. */
   rawMessageUrl: (id: string) => `/api/messages/${enc(id)}/raw`,
+  /** An embedded image, by Content-ID (without "cid:" or brackets). Image bytes, not JSON. */
+  inlineImagePath: (id: string, cid: string) => `/api/messages/${enc(id)}/inline/${enc(cid)}`,
+  /** A remote image of the message, fetched through the Worker; only URLs the message itself uses work. */
+  remoteImagePath: (id: string, url: string) => `/api/messages/${enc(id)}/remote-image${query({ url })}`,
   /** `mode: "send"`: resolves with `sent: false` (HTTP 502) when Cloudflare refused it. */
   sendMessage: (body: ComposeRequest & { mode: "send" }) => request<SendResponse>("POST", "/messages", { body, sendRoute: true }),
   createDraft: (body: ComposeRequest & { mode: "draft" }) => request<DraftResponse>("POST", "/messages", { body }),
@@ -189,6 +195,13 @@ export const api = {
 
   /** Addresses of the project that bounced or complained before, for a warning while composing. */
   listBounced: (projectId: string) => request<BouncedListResponse>("GET", `/projects/${enc(projectId)}/bounced`),
+
+  /** Senders whose remote images load without asking, per project. */
+  listImageSenders: (projectId: string) => request<ImageSenderListResponse>("GET", `/projects/${enc(projectId)}/image-senders`),
+  addImageSender: (projectId: string, address: string) =>
+    request<ImageSenderResponse>("POST", `/projects/${enc(projectId)}/image-senders`, { body: { address } }),
+  removeImageSender: (projectId: string, address: string) =>
+    request<void>("DELETE", `/projects/${enc(projectId)}/image-senders/${enc(address)}`),
 
   listAgents: () => request<AgentListResponse>("GET", "/agents"),
   /** The response carries the agent's key: the one time it is ever shown. */

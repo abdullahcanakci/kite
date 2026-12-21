@@ -8,7 +8,7 @@ import { Button } from "../../components/Button";
 import { Chip } from "../../components/Chip";
 import { FileIcon } from "../../components/Icons";
 import { Menu } from "../../components/Menu";
-import { MessageFrame } from "../../components/MessageFrame";
+import { StoredMessageFrame } from "../../components/StoredMessageFrame";
 import { ProjectLabel } from "../../components/ProjectDot";
 import { Skeleton } from "../../components/Spinner";
 import { errorText, isNotFound } from "../../lib/errors";
@@ -132,7 +132,7 @@ function MessageMeta({ message, project }: { message: MessageDetail; project?: P
 
 function Body({ message, size }: { message: MessageDetail; size: "fill" | "fixed" }) {
   if (!message.body) return <Banner tone="warning">The body of this message is missing from storage.</Banner>;
-  return <MessageFrame html={message.body.html} text={message.body.text} title={`Body of “${message.subject || "message"}”`} size={size} />;
+  return <StoredMessageFrame message={{ ...message, body: message.body }} title={`Body of “${message.subject || "message"}”`} size={size} />;
 }
 
 /**

@@ -2,6 +2,7 @@ import PostalMime, { type Address as ParsedAddress, type Email } from "postal-mi
 import type { Env } from "../env";
 import { htmlToText, newId, normalizeAddress, now, oneLine, previewOf } from "../lib/util";
 import { first, marks, run } from "../services/db";
+import { inlinePartsOf } from "../services/images";
 import { type AttachmentInfo, bodyKey, type MessageBody, rawKey } from "../services/messages";
 import { routeFor } from "../services/projects";
 import { notify } from "../services/push";
@@ -127,7 +128,7 @@ export async function handleInbound(message: ForwardableEmailMessage, env: Env, 
   const html = parsed.html ?? "";
   const text = parsed.text ?? (html ? htmlToText(html) : "");
   const attachments = attachmentsOf(parsed);
-  const body: MessageBody = { subject, text, html, attachments };
+  const body: MessageBody = { subject, text, html, attachments, inline: inlinePartsOf(parsed) };
   const to = mailboxes(parsed.to);
 
   // Objects first, then the row: a failure leaves at worst an orphan object, never a row without its body.

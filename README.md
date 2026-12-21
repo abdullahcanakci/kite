@@ -376,6 +376,27 @@ npm run ui:build
   turns both off.
 - **Message HTML is hostile.** It is rendered only in a sandboxed iframe without scripts or same
   origin, under the panel's Content-Security-Policy, and never inserted into the panel's DOM.
+- **Images in mail.** The message frame never fetches anything itself. The panel fetches images
+  through `/api` and passes them into the frame as `data:` URLs.
+  - **Embedded images** (`cid:` parts of the message) show automatically. They come from the stored
+    message, so nobody is contacted. Only PNG, JPEG, GIF and WebP up to 5 MB are served, recognised
+    by their bytes. SVG is never served.
+  - **Remote images** load only after you click "Show images" on that message, or automatically
+    for a sender you added with "Always show images from …". That list is per project, empty by
+    default, and you review it on the project page.
+  - **What the sender learns** when remote images load: that the message was opened, and when.
+    The image host sees a request from Cloudflare, not your device: no IP address of yours, no
+    cookies and no referrer. Cloudflare adds a `CF-Worker` header to every request a Worker makes,
+    naming the zone Kite runs on, so the host also learns that domain. The fetch is not
+    anonymous. The note next to "Show images" says this.
+  - **The proxy's limits.** It fetches only URLs the stored message itself uses as images, so it
+    cannot be used to fetch arbitrary addresses. It allows http and https on default ports only,
+    with no credentials in the URL. It refuses private, loopback, link-local and similar IP
+    addresses and local host names. It follows at most 3 redirects, checking each one, and gives
+    up after 8 seconds. Images are capped at 5 MB each and 40 (25 MB) per message, and must be PNG,
+    JPEG, GIF or WebP by their bytes. Fetched images are kept in R2 under `cache/`, so opening the
+    message again fetches nothing; they are deleted with their project.
+  - **Agents never get image bytes.** MCP results stay text.
 - **Tokens.** The deploy token (or your `wrangler login`) can deploy Workers and change D1, R2 and
   Queues in the account; keep it out of the repository. Kite's setup token is a Worker secret; see
   step 7 for what it can do. Never put either in a committed file.

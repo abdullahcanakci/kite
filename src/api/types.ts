@@ -8,6 +8,7 @@ import type { AgentKind, AgentView, AgentWithKey } from "../services/agents";
 import type { ConnectDecision, ConnectRequestView } from "../services/connect";
 import type { BouncedAddress } from "../services/delivery";
 import type { DnsCheckResult } from "../services/dns";
+import type { ImageSender } from "../services/images";
 import type { AuthorKind, MessageCounts, MessageDetail, MessageDirection, MessagePage } from "../services/messages";
 import type { OutboundResult } from "../services/outbound";
 import type { Address, Project, ProjectDetail } from "../services/projects";
@@ -20,6 +21,7 @@ export type { ConnectDecision, ConnectRequestView } from "../services/connect";
 export type { Permission } from "../auth/actor";
 export type { BouncedAddress } from "../services/delivery";
 export type { DnsCheck, DnsCheckResult, DnsCheckStatus, DnsRecordType } from "../services/dns";
+export type { ImageSender, InlinePartInfo } from "../services/images";
 export type {
   AttachmentInfo,
   AuthorKind,
@@ -276,6 +278,23 @@ export interface DenyConnectRequest {
 }
 /** Approve and deny: where the browser goes next. */
 export type ConnectDecisionResponse = ConnectDecision;
+
+// ---- Images in messages (owner only; no MCP tool)
+//
+// GET /api/messages/:id/inline/:cid and GET /api/messages/:id/remote-image?url= answer with image
+// bytes (png, jpeg, gif or webp), not JSON; errors are the usual ApiError.
+
+/** GET /api/projects/:id/image-senders: senders whose remote images load without asking. */
+export interface ImageSenderListResponse {
+  senders: ImageSender[];
+}
+export interface AddImageSenderRequest {
+  address: string;
+}
+/** POST /api/projects/:id/image-senders. */
+export interface ImageSenderResponse {
+  sender: ImageSender;
+}
 
 // ---- Bounces
 

@@ -54,6 +54,9 @@ when Cloudflare accepted it, 502 with `sent: false` and an `error` when it did n
 | `POST /api/templates/preview` | Preview unsaved content: `{ project_id, subject, html?, text?, samples?, variables?, use_samples? }`; nothing is stored |
 | `GET /api/messages` | List; filters `project_id`, `direction`, `status` (comma list), `author_kind` (`external`, `owner`, `agent`), `thread_id`, `q`, `limit`, `cursor` |
 | `GET /api/messages/:id`, `GET /api/messages/:id/raw` | Read; download the `.eml` (always an attachment) |
+| `GET /api/messages/:id/inline/:cid` | One embedded image of a received message, by Content-ID (URL-encoded, without `cid:` or brackets, at most 500 characters, no control characters). Parsed from the raw message on each request. PNG, JPEG, GIF or WebP by magic bytes, at most 5 MB; 415 `not_an_image` otherwise (SVG included), 413 `image_too_large`, 404 when the message has no such part. Image bytes, not JSON (see "Image responses") |
+| `GET /api/messages/:id/remote-image?url=` | A remote image of the message, fetched by the Worker (see "Remote-image proxy"). 404 when the message does not use `url` as an image, 422 `image_refused`, 413 `image_too_large`, 415 `not_an_image`, 429 `image_limit`, 502 `image_fetch_failed`, 504 `image_timeout` |
+| `GET, POST /api/projects/:id/image-senders`, `DELETE /api/projects/:id/image-senders/:address` | Senders whose remote images the panel loads without asking: `{ senders }`; add `{ address }` → 201 `{ sender }` (adding one twice changes nothing); remove (404 when not listed) |
 | `POST /api/messages` | `{ mode: "send" \| "draft", ... }` |
 | `PATCH /api/messages/:id` | Edit a draft |
 | `POST /api/messages/:id/approve` | Send a draft; `{ version }` from the draft as shown, else 409 `draft_changed` |
@@ -68,6 +71,51 @@ when Cloudflare accepted it, 502 with `sent: false` and an `error` when it did n
 | `POST /api/push/subscriptions` | Add or update this device: `{ subscription: PushSubscription.toJSON(), old_endpoint?, label?, events?, hide_details? }` → 201 `{ subscription }`. 400 for an endpoint off the push-service allowlist or bad keys; 409 `push_unavailable` without a key; 409 past 20 devices |
 | `PATCH, DELETE /api/push/subscriptions/:id` | Change `label`, `events` (`inbound`, `drafts`, `delivery`: booleans) or `hide_details`; remove the device |
 | `POST /api/push/subscriptions/:id/test` | Send a test notification to that device: `{ delivered, removed, error }` |
+
+### Images in messages
+
+All three image routes are owner only: an agent gets 403 even with `email_read`, and MCP has no
+tool for them. Message visibility still goes through `visibleRow`.
+
+**Image responses.** `Content-Type` comes from the sniffed bytes, never from the sender or the
+host. The other headers: `X-Content-Type-Options: nosniff`, `Content-Disposition: inline;
+filename="image.<ext>"` (a fixed name), `Cache-Control: private, max-age=86400, immutable`,
+`Cross-Origin-Resource-Policy: same-origin` and `Content-Security-Policy: default-src 'none';
+sandbox`. Opened directly in a tab, the response is inert. A request that the browser marks as started by another
+site (`Sec-Fetch-Site` other than `same-origin` or `none`) gets 403 `cross_origin`.
+
+**Embedded images at ingest.** New mail records its embedded raster images in the body JSON as
+`inline: [{ cid, type, size }]`. The panel then asks only for those parts. Mail received before
+this has no `inline` field, and the panel asks for every `cid:` the HTML names.
+
+**Remote-image proxy** (`src/services/images.ts`, rules in `src/lib/images.ts`):
+
+1. `url` must be an absolute http(s) URL of at most 2048 characters. The Worker reads the
+   message's stored HTML with HTMLRewriter and builds the list of image URLs it uses: `<img>` `src`
+   and every `srcset` candidate, the `background` attribute, and `url(...)` in `style` attributes
+   and `<style>` blocks, at most 500. `url` must be on that list, compared as `URL.href`. The
+   panel's copy of these rules is in `ui/src/components/messageHtml.ts`, and
+   `test/fixtures/image-urls.json` runs through both test suites.
+2. Each request, and each redirect, must pass `refusedImageUrl`: http or https; no user name or
+   password; default ports only; no IPv6 literal; no IPv4 literal in a private, loopback,
+   link-local, CGNAT, IETF (192.0.0.0/24), documentation (192.0.2.0/24, 198.51.100.0/24,
+   203.0.113.0/24), benchmarking, multicast or reserved range; no `localhost`,
+   `.local`, `.internal`, `.home.arpa`, `.lan`, `.home`, `.corp`, `.intranet` or `.localdomain`
+   name; no single-label name.
+3. The request carries `User-Agent: Mozilla/5.0 (compatible; image-proxy)`, `Accept: image/*`
+   and nothing else: no cookie, no Authorization, no Referer. Redirects are followed by hand
+   (`redirect: "manual"`), at most 3. One 8-second timeout covers every hop and the body.
+4. The body is read up to 5 MB and the read stops beyond that. It must be PNG, JPEG, GIF or WebP by
+   magic bytes; the declared type is ignored.
+5. Each image is stored in R2 at `cache/<project id>/<message id>/<sha256 of the URL>`. A cached
+   image is served without fetching. The same objects count the limits: 40 images or 25 MB per
+   message, after which new images get 429 `image_limit`. Requests that run at the same moment can
+   each pass the check, so a message can exceed the limit by at most the panel's 4 parallel
+   requests. Deleting a project deletes its `cache/` prefix.
+
+**Why R2 and not the Cache API.** The Cache API is per data centre and cannot be cleared by
+project. R2 keeps the image wherever the owner opens the message, and deleting a project removes
+its images. Proxied images count against the bucket like mail does.
 
 ## DNS checks
 
@@ -165,6 +213,9 @@ binding, with `run_worker_first` set, so every request reaches the Worker before
   `/manifest.webmanifest`, `/favicon.svg`, and `/icons/` with `apple-touch-icon.png`,
   `icon-192.png`, `icon-512.png` and `icon-maskable-512.png`. Each has its own content type and
   `no-cache`, and a missing one is a 404, never `index.html`.
+- **Images in messages.** The panel's `img-src` stays `'self' data:`. Images reach the message
+  frame only as `data:` URLs that the panel fetched from the image routes above
+  (`ui/README.md`, "Rendering message HTML").
 - The only paths served without the Access check are those four icons (`PUBLIC_FILES`): exact
   match, GET and HEAD, always `image/png`. They match the owner's Access public path override
   `/icons/*`. Anything else under `/icons/` still needs a valid Access token. Tests pin the list.

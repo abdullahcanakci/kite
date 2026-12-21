@@ -10,7 +10,9 @@ import type { Env } from "./env";
  * - style-src 'unsafe-inline': message HTML is styled with <style> and style="" almost always.
  *   Nothing narrower works for content we do not know in advance. The panel itself has no inline
  *   styles in markup (React sets styles through the CSSOM, which CSP does not govern).
- * - img-src data:: inline images in mail. No remote images: that keeps tracking pixels out too.
+ * - img-src data:: images in mail. The panel fetches embedded images, and remote ones the owner
+ *   chose to show, through /api and passes them into the frame as data: URLs. No remote origin is
+ *   allowed and none is needed: the frame never fetches, which keeps tracking pixels out.
  * - frame-src 'self': a srcdoc navigation is not fetched, so per the specs frame-src is not
  *   consulted for it, and frame-ancestors allows local URLs such as about:srcdoc. Chromium 159
  *   renders the sandboxed srcdoc frame under this policy; Firefox and Safari are still to be checked.

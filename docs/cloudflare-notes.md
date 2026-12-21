@@ -483,7 +483,8 @@ Read from the HTML standard and CSP3 on 2026-12-20; checked in Chromium 159, not
   panel's `frame-ancestors 'none'` does not block its own srcdoc frame.
 - 'self' in the inherited copy refers to the panel's origin (CSP3 self-origin). The frame's own meta
   policy (`default-src 'none'`) forbids loading anything from it anyway.
-- `cid:` images are not in the panel's `img-src`: the panel does not resolve them.
+- `cid:` images are not in the panel's `img-src`. The panel resolves them itself: it fetches each
+  part from `/api` and passes it into the frame as a `data:` URL ("Images in mail" below).
 
 ### To verify on a real deploy
 
@@ -495,6 +496,40 @@ Read from the HTML standard and CSP3 on 2026-12-20; checked in Chromium 159, not
 - In Firefox and Safari: a message with inline styles and a data: image renders inside the panel's
   sandboxed srcdoc frame under the panel's CSP.
 
+
+## Images in mail
+
+Read on 2026-12-21 from developers.cloudflare.com (Fetch, HTTP headers).
+
+- **`CF-Worker` header.** "`CF-Worker` is added to all Worker subrequests sent via `fetch()`. It is
+  set to the name of the zone which owns the Worker making the subrequest." DOCUMENTED. So every
+  image host the remote-image proxy contacts learns the zone Kite runs on, though not the owner's
+  IP address. Nothing in the Worker can remove the header, so the proxy is not anonymous. The
+  README, ui/README.md and the note next to "Show images" say so.
+- **Redirects.** `redirect: "manual"` "returns the redirect response without following it".
+  "Workers enables `error` by default for compatibility dates on or after `2026-12-22`."
+  DOCUMENTED. Kite's date is 2026-12-15, and the proxy passes `redirect: "manual"` explicitly, so
+  a later date change does not alter it.
+- **Outbound IP protections.** A deployed Worker's `fetch()` is refused for private, loopback or
+  link-local IP literals (403, error 1003). It is also refused for hostnames that resolve to
+  `0.0.0.0/8`, `10.0.0.0/8`, `127.0.0.0/8`, `169.254.0.0/16`, `172.16.0.0/12`, `192.168.0.0/16`,
+  `::1`, `fc00::/7` or `fe80::/10` (530, error 1016), and for hostnames that resolve to Cloudflare's
+  own addresses (409, error 1024). "Public IP literals remain allowed." Local `workerd` has none of
+  these protections. DOCUMENTED. Kite checks URLs itself anyway (`refusedImageUrl` in
+  `src/lib/images.ts`): that is the only protection under local `wrangler dev`. Kite's checks
+  cannot see what a hostname resolves to; Cloudflare's protections cover that.
+- **Workers fetch has no cookie jar** and adds no Referer. INFERRED from the Fetch docs, which
+  describe no cookie handling. The proxy sets only `User-Agent` and `Accept`.
+
+### To verify on a real deploy
+
+- Embedded images are parsed from the raw `.eml` on every request (the browser caches each image
+  for a day). How much CPU that costs for a large message, and whether it fits Workers Free's CPU
+  limit, has not been measured.
+- The remote-image proxy against real image hosts behind Cloudflare: check that the 1024
+  protection does not refuse ordinary CDNs.
+- In Firefox and Safari: embedded and remote images appear in the message frame as `data:` URLs,
+  under the panel's CSP.
 
 ## Installable panel
 

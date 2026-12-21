@@ -40,6 +40,7 @@ export const keys = {
   preview: (body: TemplatePreviewRequest) => ["preview", body] as const,
   agents: ["agents"] as const,
   bounced: (projectId: string) => ["bounced", projectId] as const,
+  imageSenders: (projectId: string) => ["image-senders", projectId] as const,
   setup: ["setup"] as const,
   zones: ["setup", "zones"] as const,
   projectSetup: (id: string) => ["setup", "project", id] as const,
@@ -346,6 +347,32 @@ export const useBounced = (projectId: string | undefined) =>
     enabled: !!projectId,
     staleTime: 60_000,
   });
+
+// ---- Senders whose remote images load automatically
+
+export const useImageSenders = (projectId: string | undefined) =>
+  useQuery({
+    queryKey: keys.imageSenders(projectId ?? ""),
+    queryFn: async () => (await api.listImageSenders(projectId!)).senders,
+    enabled: !!projectId,
+    staleTime: 60_000,
+  });
+
+export function useAddImageSender(projectId: string) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: async (address: string) => (await api.addImageSender(projectId, address)).sender,
+    onSuccess: () => client.invalidateQueries({ queryKey: keys.imageSenders(projectId) }),
+  });
+}
+
+export function useRemoveImageSender(projectId: string) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (address: string) => api.removeImageSender(projectId, address),
+    onSuccess: () => client.invalidateQueries({ queryKey: keys.imageSenders(projectId) }),
+  });
+}
 
 // ---- Agents
 

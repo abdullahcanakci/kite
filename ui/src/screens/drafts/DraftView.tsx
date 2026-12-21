@@ -6,7 +6,7 @@ import type { MessageDetail, Project } from "../../api/types";
 import { Banner } from "../../components/Banner";
 import { Button } from "../../components/Button";
 import { ConfirmDialog } from "../../components/ConfirmDialog";
-import { MessageFrame } from "../../components/MessageFrame";
+import { StoredMessageFrame } from "../../components/StoredMessageFrame";
 import { Skeleton } from "../../components/Spinner";
 import { useToast } from "../../components/Toast";
 import { errorText, isNotFound } from "../../lib/errors";
@@ -147,7 +147,7 @@ function DraftBody({
       {gone && !failure && <Banner tone="info">This draft was sent or discarded meanwhile.</Banner>}
       {!draft.version && <Banner tone="warning">The body of this draft is missing from storage, so it cannot be approved.</Banner>}
       {draft.body ? (
-        <MessageFrame html={draft.body.html} text={draft.body.text} title={`Draft “${draft.subject || "message"}”`} size="fill" />
+        <StoredMessageFrame message={{ ...draft, body: draft.body }} title={`Draft “${draft.subject || "message"}”`} size="fill" />
       ) : null}
       {draft.in_reply_to && <Answers messageId={draft.in_reply_to} color={project?.color} />}
       {failure && <SendFailedBanner failure={failure} changed={false} />}

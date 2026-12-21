@@ -11,6 +11,11 @@ export function rawMessage(options: {
   text?: string;
   html?: string;
   attachment?: { filename: string; type: string; content: string };
+  /**
+   * Embedded parts: the HTML and these go in a multipart/related, as mail clients send images the
+   * HTML refers to with cid:. `contentId` is written as given (normally "<id@host>").
+   */
+  inline?: { contentId: string; type: string; base64: string; disposition?: string }[];
   extraHeaders?: string[];
 }): string {
   const headers = [
@@ -26,6 +31,27 @@ export function rawMessage(options: {
   headers.push(...(options.extraHeaders ?? []));
 
   const text = options.text ?? "Hi there,\r\nthis is a test.";
+  // The HTML entity, alone or with its embedded parts.
+  const htmlEntity = options.inline?.length
+    ? [
+        'Content-Type: multipart/related; boundary="kite-rel"',
+        "",
+        "--kite-rel",
+        "Content-Type: text/html; charset=utf-8",
+        "",
+        options.html ?? "",
+        ...options.inline.flatMap((part) => [
+          "--kite-rel",
+          `Content-Type: ${part.type}`,
+          `Content-ID: ${part.contentId}`,
+          ...(part.disposition ? [`Content-Disposition: ${part.disposition}`] : []),
+          "Content-Transfer-Encoding: base64",
+          "",
+          part.base64,
+        ]),
+        "--kite-rel--",
+      ]
+    : ["Content-Type: text/html; charset=utf-8", "", options.html ?? ""];
   // The body entity: plain text, or text and html as alternatives.
   const entity = options.html
     ? [
@@ -36,9 +62,7 @@ export function rawMessage(options: {
         "",
         text,
         "--kite-alt",
-        "Content-Type: text/html; charset=utf-8",
-        "",
-        options.html,
+        ...htmlEntity,
         "--kite-alt--",
         "",
       ]

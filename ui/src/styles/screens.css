@@ -683,6 +683,16 @@
   list-style: none;
 }
 
+/* One entry with its action at the end, e.g. a sender whose images load automatically. */
+.plain-list-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 /* Facts of an outgoing message: label column and value column, as in the Sent and Drafts mockups. */
 .facts {
   display: grid;

@@ -6,7 +6,7 @@ import type { DeliveryEventView, MessageDetail, Project } from "../../api/types"
 import { Banner } from "../../components/Banner";
 import { Button } from "../../components/Button";
 import { ConfirmDialog } from "../../components/ConfirmDialog";
-import { MessageFrame } from "../../components/MessageFrame";
+import { StoredMessageFrame } from "../../components/StoredMessageFrame";
 import { Skeleton } from "../../components/Spinner";
 import { useToast } from "../../components/Toast";
 import { errorText, isNotFound } from "../../lib/errors";
@@ -60,7 +60,7 @@ export function SentView({ messageId, projects, backTo }: SentViewProps) {
       <StatusBanner message={detail} />
       <DeliveryEvents events={detail.delivery_events} status={detail.status} />
       {detail.body ? (
-        <MessageFrame html={detail.body.html} text={detail.body.text} title={`Body of “${detail.subject || "message"}”`} size="fill" />
+        <StoredMessageFrame message={{ ...detail, body: detail.body }} title={`Body of “${detail.subject || "message"}”`} size="fill" />
       ) : (
         <Banner tone="warning">The body of this message is missing from storage.</Banner>
       )}

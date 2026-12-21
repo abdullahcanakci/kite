@@ -1,0 +1,59 @@
+{
+  "_comment": "Image URLs in message HTML. `allowed`: what the Worker's remote-image proxy accepts for the message (src/lib/images.ts remoteImageUrls). `requested`: what the panel asks for after Show images (ui/src/components/messageHtml.ts collectImages). Both test suites read this file, so the two parsers cannot drift apart; every requested URL must be allowed.",
+  "cases": [
+    {
+      "name": "character references in an attribute are decoded",
+      "html": "<img src=\"https://img.example/a.png?x=1&amp;y=2\"><img src=\"https://img.example/&#x62;&#99;.png\">",
+      "allowed": ["https://img.example/a.png?x=1&y=2", "https://img.example/bc.png"],
+      "requested": ["https://img.example/a.png?x=1&y=2", "https://img.example/bc.png"]
+    },
+    {
+      "name": "whitespace at the ends and an upper-case scheme and host",
+      "html": "<img src=\"  HTTPS://IMG.Example/b.png  \">",
+      "allowed": ["https://img.example/b.png"],
+      "requested": ["https://img.example/b.png"]
+    },
+    {
+      "name": "relative, protocol-relative, cid:, data: and script URLs are never remote images",
+      "html": "<img src=\"//img.example/c.png\"><img src=\"/d.png\"><img src=\"e.png\"><img src=\"cid:e@customer.example\"><img src=\"data:image/png;base64,AAAA\"><img src=\"java&#x09;script:alert(1)\"><img src=\"https:/\\img.example/f.png\">",
+      "allowed": [],
+      "requested": []
+    },
+    {
+      "name": "srcset: every candidate is allowed, the panel asks for the first",
+      "html": "<img srcset=\"https://img.example/1x.png 1x, https://img.example/2x.png 2x\">",
+      "allowed": ["https://img.example/1x.png", "https://img.example/2x.png"],
+      "requested": ["https://img.example/1x.png"]
+    },
+    {
+      "name": "src wins over srcset",
+      "html": "<img src=\"https://img.example/s.png\" srcset=\"https://img.example/s2.png 2x\">",
+      "allowed": ["https://img.example/s.png", "https://img.example/s2.png"],
+      "requested": ["https://img.example/s.png"]
+    },
+    {
+      "name": "background attribute and url() in a style attribute, in document order",
+      "html": "<table background=\"https://img.example/bg.png\"><tr><td style=\"background-image: url(&quot;https://img.example/td.png&quot;); color: red\">x</td></tr></table>",
+      "allowed": ["https://img.example/bg.png", "https://img.example/td.png"],
+      "requested": ["https://img.example/bg.png", "https://img.example/td.png"]
+    },
+    {
+      "name": "url() in a style block is raw text: no character references",
+      "html": "<style>.a{background:url('https://img.example/st.png')} .b{background:url(https://img.example/st2.png?a=1&amp;b=2)} .c{background:url(cid:c@customer.example)}</style><p class=a>x</p>",
+      "allowed": ["https://img.example/st.png", "https://img.example/st2.png?a=1&amp;b=2"],
+      "requested": ["https://img.example/st.png", "https://img.example/st2.png?a=1&amp;b=2"]
+    },
+    {
+      "name": "the same image twice is one",
+      "html": "<img src=\"https://img.example/same.png\"><div style=\"background:url(https://img.example/same.png)\"></div><img src=\"https://img.example/same.png\">",
+      "allowed": ["https://img.example/same.png"],
+      "requested": ["https://img.example/same.png"]
+    },
+    {
+      "name": "a space in the path is percent-encoded the same way on both sides",
+      "html": "<img src=\"https://img.example/sp ace.png\">",
+      "allowed": ["https://img.example/sp%20ace.png"],
+      "requested": ["https://img.example/sp%20ace.png"]
+    }
+  ]
+}

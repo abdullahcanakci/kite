@@ -116,7 +116,8 @@ keeps the "remote images blocked" count honest.
   - `<form>` is unwrapped (its text and controls stay, there is nothing to submit), and
     `formaction` is removed.
   - A `<frameset>` document ends up with an empty body rather than crashing the reading pane.
-- **Remote content is blocked and counted.** Kite keeps `data:` and `cid:` and removes the rest:
+- **Remote content is blocked and counted.** Kite keeps `data:` and `cid:` and removes the rest
+  (images the owner chose to show come back as `data:`, see "Images" below):
   - `<img>` `src` and `srcset`
   - `<picture>`/`<source>` and `<track>`
   - `<video>`/`<audio>` `src` and `poster`
@@ -126,10 +127,46 @@ keeps the "remote images blocked" count honest.
 - **Known gap.** The CSS cleanup is a pattern match, so CSS escapes inside `url(` could get past
   it. The CSP still blocks the fetch.
 
-**Showing images later.** `MessageFrame` has a `remoteImages` prop, passed to `prepareHtml` as a
-`RemoteImagePolicy`, which today is only `"block"`. A per-message "show images" action, not built yet, would add `"allow"`: it would keep
-remote image addresses and widen `img-src` for that one message. It must always be an explicit
-click by the owner, never a default.
+**Images.** The frame cannot fetch an image. It has an opaque origin, so it cannot send Access's
+cookie, and its CSP allows only `data:` images. It must never get `allow-same-origin`. So the
+panel fetches each image with its own credentialed `fetch`, turns it into a `data:` URL, and the
+rewrite puts that in place of the reference. The frame's CSP and sandbox stay the same whether
+images are shown or not.
+- `collectImages` (`messageHtml.ts`) lists what the message shows, in document order, from the
+  same inert parse after active content is dropped:
+  - for an `<img>`, its `src` if loadable, else its first loadable `srcset` candidate;
+  - the `background` attribute;
+  - `url(...)` in `style` attributes and `<style>` blocks.
+- A `cid:` reference gets the key `cid:<Content-ID>`, percent-decoded and without brackets (see
+  `cidKey`). Control characters or more than 500 characters make it unusable. The Content-ID is only
+  ever a lookup key and, URL-encoded, part of the API path. The rewrite writes only `data:` URLs
+  the panel built from a whitelisted type and base64, so a hostile Content-ID cannot end up in an
+  attribute or in CSS.
+- A remote reference counts only as an absolute http(s) URL, keyed by `URL.href`. Relative and
+  protocol-relative URLs would resolve against the panel's address in a srcdoc, so they are never
+  loaded. The Worker applies the same rule and accepts only URLs it finds that way in the stored
+  message. `test/fixtures/image-urls.json` keeps the two in step.
+- **Embedded images** load without a click (`messageImages.ts`): up to 40 per message, 4 at a
+  time. With the body's `inline` record (new mail), only parts the message has are asked for.
+- **Remote images** load only when the owner clicks "Show images", for that message view only (the
+  choice is not kept), or for a sender on the project's always-show list. Next to the button:
+  "Loading images tells the sender that you opened this message, when, and the domain Kite runs on."
+  The domain is the `CF-Worker` header Cloudflare adds to every request a Worker makes
+  (docs/cloudflare-notes.md, "Images in mail"). It cannot be removed, so the proxy hides the
+  owner's device, IP address and cookies but is not anonymous.
+- Each group (embedded, remote) goes into the frame once all of its images have settled, so the
+  frame reloads once per group, not once per image. At most 15 MB of images go into one frame. A
+  failed image shows its alt text in a dashed box (`data-kite-missing`). Width and height
+  attributes are kept, so layout does not jump. Loaded images are kept for the last 5 messages
+  opened.
+- Each new document gets a new iframe (a React `key`), never a changed `srcdoc` on the frame
+  already there. In Chromium 159, when cached images arrived a few milliseconds after the first
+  document, a frame whose `srcdoc` was changed stayed blank or showed the old document. A fresh
+  frame showed the new document every time (seen in local `wrangler dev`, 2026-12-21).
+- Received, draft and sent messages use `StoredMessageFrame`. Template and compose previews use
+  `MessageFrame` without `images`: remote images stay blocked there, and there is no "Show images"
+  button. The proxy works only for a stored message's own URLs, and a preview has no stored
+  message.
 
 **Base styles.** The srcdoc gets a small stylesheet: a 16px body margin, the system font at 14px,
 `overflow-wrap:anywhere`, and `max-width:100%` on images and tables. There is no viewport meta:

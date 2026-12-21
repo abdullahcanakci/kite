@@ -2,6 +2,7 @@ import { type Actor, can, type Permission, reachable, requireOwner } from "../au
 import type { Env } from "../env";
 import { badRequest, notFound } from "../lib/util";
 import { all, first, marks } from "./db";
+import type { InlinePartInfo } from "./images";
 
 export type MessageDirection = "in" | "out";
 export type AuthorKind = "external" | "owner" | "agent";
@@ -91,6 +92,11 @@ export interface MessageBody {
   text: string;
   html: string;
   attachments?: AttachmentInfo[];
+  /**
+   * Embedded images (Content-ID parts the panel can show), recorded at ingest. Absent on mail
+   * received before it was recorded: the panel then asks for every cid: the HTML names.
+   */
+  inline?: InlinePartInfo[];
   variables?: Record<string, unknown>;
 }
 

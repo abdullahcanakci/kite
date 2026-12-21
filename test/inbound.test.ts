@@ -58,6 +58,8 @@ describe("handleInbound", () => {
       text: "Where is my order?",
       html: "<p>Where is <b>my</b> order?</p>",
       attachments: [{ filename: "invoice.pdf", type: "application/pdf", size: 7 }],
+      // Embedded images the panel can show (none here); recorded since images in mail were added.
+      inline: [],
     });
   });
 

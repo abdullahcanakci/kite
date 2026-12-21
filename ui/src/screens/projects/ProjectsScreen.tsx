@@ -3,9 +3,11 @@ import { Link, useNavigate, useParams } from "react-router";
 import {
   useDeleteProject,
   useDnsCheck,
+  useImageSenders,
   useProject,
   useProjects,
   useProjectSetup,
+  useRemoveImageSender,
   useRunSetup,
   useSetupAvailable,
   useUpdateProject,
@@ -191,6 +193,8 @@ function ProjectForm({ project }: { project: ProjectDetail }) {
           <AddressTable domain={project.domain} addresses={project.addresses} onEdit={setEditing} />
         </section>
 
+        <ImageSenders projectId={project.id} />
+
         <div className="detail-foot">
           <Button variant="danger-text" onClick={() => setRemoving(true)}>
             Remove project
@@ -368,6 +372,54 @@ function CloudflareSetup({ project }: { project: ProjectDetail }) {
 }
 
 /** Addresses as a table on desktop and as stacked rows on a phone (CSS). */
+/** Senders whose remote images load without the click. Added from a message ("Always show images from ..."). */
+function ImageSenders({ projectId }: { projectId: string }) {
+  const senders = useImageSenders(projectId);
+  const remove = useRemoveImageSender(projectId);
+  const notify = useToast();
+  return (
+    <section className="section" aria-labelledby="image-senders-heading">
+      <div className="section-head">
+        <h2 id="image-senders-heading" className="section-title">
+          Senders whose images load automatically
+        </h2>
+      </div>
+      <p className="muted small">
+        Remote images in mail from these addresses load without asking, which tells the sender you opened it. Anyone can write a
+        From address, so a message that only claims to be from one of them loads its images too.
+      </p>
+      {senders.isPending ? (
+        <SkeletonRows rows={2} />
+      ) : senders.isError ? (
+        <Banner actions={<Button onClick={() => void senders.refetch()}>Try again</Button>}>{errorText(senders.error)}</Banner>
+      ) : senders.data.length === 0 ? (
+        <p className="muted small">None. Choose “Always show images” on a message to add its sender.</p>
+      ) : (
+        <ul className="plain-list" aria-label="Senders whose images load automatically">
+          {senders.data.map((sender) => (
+            <li key={sender.address} className="plain-list-row">
+              <span className="mono">{sender.address}</span>
+              <Button
+                className="btn-inline"
+                aria-label={`Stop loading images from ${sender.address} automatically`}
+                busy={remove.isPending && remove.variables === sender.address}
+                onClick={() =>
+                  remove.mutate(sender.address, {
+                    onSuccess: () => notify(`Images from ${sender.address} no longer load automatically`),
+                    onError: (error) => notify(errorText(error), "error"),
+                  })
+                }
+              >
+                Remove
+              </Button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  );
+}
+
 export function AddressTable({ domain, addresses, onEdit }: { domain: string; addresses: Address[]; onEdit: (address: Address) => void }) {
   const { available: automated } = useSetupAvailable();
   if (!addresses.length) {
