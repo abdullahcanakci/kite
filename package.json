@@ -1,6 +1,6 @@
 {
   "name": "kite",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "A small self-hosted email hub on Cloudflare: Email Routing in, Email Sending out, templates, and agents over MCP.",
   "license": "MIT",

@@ -113,7 +113,7 @@ function outboundData(result: OutboundResult) {
 
 export function kiteMcpServer(env: Env, actor: Actor, defer?: Defer): McpServer {
   const server = new McpServer(
-    { name: "kite", version: "0.1.0" },
+    { name: "kite", version: "0.2.0" },
     {
       // The tool list never changes while a request runs, and nothing is ever pushed.
       capabilities: { tools: { listChanged: false } },
