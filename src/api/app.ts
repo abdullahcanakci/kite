@@ -15,6 +15,7 @@ import {
 } from "../services/agents";
 import { approveConnect, beginConnect, denyConnect, type ServiceResult } from "../services/connect";
 import { clearBounced, listBounced } from "../services/delivery";
+import { deleteMessage, deleteMessages } from "../services/deletion";
 import { checkProjectDns } from "../services/dns";
 import {
   addImageSender,
@@ -65,6 +66,7 @@ import {
 } from "../services/templates";
 import type {
   ApiError,
+  DeleteMessagesResponse,
   DnsCheckResponse,
   ImageSenderListResponse,
   ImageSenderResponse,
@@ -127,6 +129,8 @@ function messageFilter(c: Ctx): MessageFilter {
   if (query.author_kind) filter.author_kind = query.author_kind as MessageFilter["author_kind"];
   if (query.thread_id) filter.thread_id = query.thread_id;
   if (query.q) filter.q = query.q;
+  // An empty `to` is refused by the service, not ignored: the caller asked for one recipient's mail.
+  if (query.to !== undefined) filter.to = query.to;
   if (query.limit) {
     const limit = Number(query.limit);
     if (!Number.isFinite(limit)) throw badRequest("limit must be a number");
@@ -319,6 +323,15 @@ api.post("/messages", async (c) => {
   throw badRequest('mode is "send" or "draft"');
 });
 api.patch("/messages/:id", async (c) => c.json(await updateDraft(c.env, c.get("actor"), c.req.param("id"), await body(c))));
+api.delete("/messages/:id", async (c) => {
+  await deleteMessage(c.env, c.get("actor"), c.req.param("id"));
+  return c.body(null, 204);
+});
+// Bulk. A POST: many clients and proxies drop the body of a DELETE.
+api.post("/messages/delete", async (c) => {
+  const result: DeleteMessagesResponse = await deleteMessages(c.env, c.get("actor"), (await body(c)).ids);
+  return c.json(result);
+});
 api.post("/messages/:id/approve", async (c) => {
   const { version } = await body(c);
   // The panel must say which version the owner looked at, so an agent's later edit is not sent unseen.

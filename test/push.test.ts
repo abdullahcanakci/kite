@@ -5,7 +5,9 @@ import type { Env } from "../src/env";
 import { b64urlDecode, b64urlEncode, importEcdhKeyPair } from "../src/lib/webpush";
 import { all, first, run } from "../src/services/db";
 import { handleDeliveryBatch } from "../src/services/delivery";
+import { countMessages, listMessages } from "../src/services/messages";
 import { createDraft, sendNow } from "../src/services/outbound";
+import { updateProject } from "../src/services/projects";
 import {
   cleanText,
   deletePushSubscription,
@@ -383,6 +385,20 @@ describe("trigger points", () => {
     await waitOnExecutionContext(ctx);
   };
 
+  // Not mcpFetch: the tool runs while the response streams, so the context is waited on after the body is read.
+  const mcpCall = async (key: string, body: unknown) => {
+    const request = new Request("https://kite.example/mcp", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream", Authorization: `Bearer ${key}`, "MCP-Protocol-Version": "2025-06-18" },
+      body: JSON.stringify(body),
+    });
+    const ctx = createExecutionContext();
+    const response = await worker.fetch(request, { ...accessEnv, VAPID_PRIVATE_KEY: privateKeyJwk, VAPID_SUBJECT: SUBJECT }, ctx);
+    const text = await response.text();
+    await waitOnExecutionContext(ctx);
+    return { status: response.status, body: await rpcBody(new Response(text, { headers: response.headers })) };
+  };
+
   it("inbound: notifies once per stored message; a retry and a second recipient do not notify again", async () => {
     const { pushed } = pushService();
     await device();
@@ -432,19 +448,7 @@ describe("trigger points", () => {
   it("drafts: an agent drafting over MCP notifies via ctx.waitUntil, and the tool call succeeds even if push fails", async () => {
     await device();
     const { key } = await agentKey({ [tp.project.id]: { permissions: ["email_draft"], senders: [tp.addresses.hello!.id] } }, "Mcp bot");
-    // Not mcpFetch: the tool runs while the response streams, so the context is waited on after the body is read.
-    const call = async (body: unknown) => {
-      const request = new Request("https://kite.example/mcp", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream", Authorization: `Bearer ${key}`, "MCP-Protocol-Version": "2025-06-18" },
-        body: JSON.stringify(body),
-      });
-      const ctx = createExecutionContext();
-      const response = await worker.fetch(request, { ...accessEnv, VAPID_PRIVATE_KEY: privateKeyJwk, VAPID_SUBJECT: SUBJECT }, ctx);
-      const text = await response.text();
-      await waitOnExecutionContext(ctx);
-      return { status: response.status, body: await rpcBody(new Response(text, { headers: response.headers })) };
-    };
+    const call = (body: unknown) => mcpCall(key, body);
     const args = { project: tp.project.domain, from: `hello@${tp.project.domain}`, to: ["c@outside.example"], subject: "Draft over MCP", text: "Hi" };
     const { pushed } = pushService();
     const ok = await call({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "draft_email", arguments: args } });
@@ -457,6 +461,56 @@ describe("trigger points", () => {
     const still = await call({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "draft_email", arguments: args } });
     expect(still.status).toBe(200);
     expect(still.body.result.isError).not.toBe(true);
+  });
+
+  const mute = (notifications_muted: boolean) => updateProject(env, owner(), tp.project.id, { notifications_muted });
+
+  it("muted, inbound: the mail is stored and listed but nothing is pushed; other projects still push; unmuting restores it", async () => {
+    const { pushed, spy } = pushService();
+    await device();
+    await device({ hide_details: true });
+    const other = await makeProject({ name: "Lumen", addresses: ["hello"] });
+    await mute(true);
+    await deliverMail(rawMessage({ subject: "While muted" }), `hello@${tp.project.domain}`);
+    expect(pushed).toHaveLength(0);
+    expect(spy).not.toHaveBeenCalled();
+    const { messages } = await listMessages(env, owner(), { project_id: tp.project.id });
+    expect(messages.map((m) => [m.subject, m.status])).toEqual([["While muted", "received"]]);
+
+    await deliverMail(rawMessage({ subject: "Elsewhere" }), `hello@${other.project.domain}`);
+    expect(pushed.map((p) => p.payload.body).sort()).toEqual(["Lumen: Elsewhere", "New mail in Lumen"]);
+
+    await mute(false);
+    await deliverMail(rawMessage({ subject: "Unmuted" }), `hello@${tp.project.domain}`);
+    expect(pushed.slice(2).map((p) => p.payload.body).sort()).toEqual(["New mail in Northwind", "Northwind: Unmuted"]);
+  });
+
+  it("muted, drafts: an agent's draft over MCP succeeds, waits for approval and is counted, but pushes nothing", async () => {
+    const { pushed, spy } = pushService();
+    await device();
+    const { key } = await agentKey({ [tp.project.id]: { permissions: ["email_draft"], senders: [tp.addresses.hello!.id] } }, "Mcp bot");
+    const draft = (subject: string) =>
+      mcpCall(key, {
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: { name: "draft_email", arguments: { project: tp.project.domain, from: `hello@${tp.project.domain}`, to: ["c@outside.example"], subject, text: "Hi" } },
+      });
+    const before = (await countMessages(env, owner())).drafts_pending;
+    await mute(true);
+    const made = await draft("While muted");
+    expect(made.status).toBe(200);
+    expect(made.body.result.isError).not.toBe(true);
+    expect(pushed).toHaveLength(0);
+    expect(spy).not.toHaveBeenCalled();
+    expect(await all(env.DB, "SELECT subject, status, author_kind FROM messages WHERE project_id = ?", tp.project.id)).toEqual([
+      { subject: "While muted", status: "draft", author_kind: "agent" },
+    ]);
+    expect((await countMessages(env, owner())).drafts_pending).toBe(before + 1);
+
+    await mute(false);
+    await draft("Unmuted");
+    expect(pushed.map((p) => p.payload.body)).toEqual(["Northwind: Unmuted"]);
   });
 
   describe("delivery", () => {
@@ -496,6 +550,23 @@ describe("trigger points", () => {
       await consume(event("bounced", message.provider_id!)); // another bounce event for the same message
       expect(pushed).toHaveLength(1);
       expect(pushed[0]!.payload).toMatchObject({ title: "Message bounced", body: "Northwind: to c@outside.example: Your invoice", open: { view: "sent", id: message.id } });
+    });
+
+    it("muted: a bounce and a failure are recorded but not pushed; unmuting restores pushes", async () => {
+      const [bounced, failed, later] = [await sent("One"), await sent("Two"), await sent("Three")];
+      const { pushed, spy } = pushService();
+      await device();
+      await mute(true);
+      await consume(event("bounced", bounced.provider_id!), event("failed", failed.provider_id!));
+      expect(pushed).toHaveLength(0);
+      expect(spy).not.toHaveBeenCalled();
+      const status = async (id: string) => (await first<{ status: string }>(env.DB, "SELECT status FROM messages WHERE id = ?", id))!.status;
+      expect([await status(bounced.id), await status(failed.id)]).toEqual(["bounced", "failed"]);
+      expect(await first(env.DB, "SELECT COUNT(*) AS n FROM delivery_events WHERE message_id IN (?, ?)", bounced.id, failed.id)).toEqual({ n: 2 });
+
+      await mute(false);
+      await consume(event("bounced", later.provider_id!));
+      expect(pushed.map((p) => p.payload.body)).toEqual(["Northwind: to c@outside.example: Three"]);
     });
 
     it("failed, then bounced, notifies once", async () => {

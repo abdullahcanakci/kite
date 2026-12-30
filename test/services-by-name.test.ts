@@ -30,12 +30,12 @@ describe("listProjectAccess", () => {
     await makeProject();
     const drafter = agent({ [tp.project.id]: { permissions: ["email_draft"], senders: [tp.addresses.billing!.id] } });
     expect(await listProjectAccess(env, drafter)).toEqual([
-      { id: tp.project.id, name: tp.project.name, domain: tp.project.domain, permissions: ["email_draft"], senders: [`billing@${tp.project.domain}`] },
+      { id: tp.project.id, name: tp.project.name, domain: tp.project.domain, notifications_muted: false, permissions: ["email_draft"], senders: [`billing@${tp.project.domain}`] },
     ]);
     expect(await listProjectAccess(env, agent())).toEqual([]);
     const all = await listProjectAccess(env, owner());
     const mine = all.find((project) => project.id === tp.project.id)!;
-    expect(mine.permissions).toHaveLength(6);
+    expect(mine.permissions).toHaveLength(7);
     // The catch-all cannot send, so it is never a sender.
     expect(mine.senders).toEqual([`billing@${tp.project.domain}`, `hello@${tp.project.domain}`]);
   });

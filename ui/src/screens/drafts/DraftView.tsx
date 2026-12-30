@@ -87,7 +87,7 @@ export function DraftView({ messageId, projects, backTo }: DraftViewProps) {
         void message.refetch();
       }}
       stale={!!newer || !!changedNote}
-      gone={fresh !== undefined && fresh.status !== "draft"}
+      gone={(fresh !== undefined && fresh.status !== "draft") || isNotFound(message.error)}
     />
   );
 }
@@ -144,7 +144,7 @@ function DraftBody({
       <OutboundMeta message={draft} project={project} kind="draft" />
       {notice}
       <BounceWarning projectId={draft.project_id} to={draft.to_addrs.join(", ")} />
-      {gone && !failure && <Banner tone="info">This draft was sent or discarded meanwhile.</Banner>}
+      {gone && !failure && <Banner tone="info">This draft was sent, discarded or deleted meanwhile.</Banner>}
       {!draft.version && <Banner tone="warning">The body of this draft is missing from storage, so it cannot be approved.</Banner>}
       {draft.body ? (
         <StoredMessageFrame message={{ ...draft, body: draft.body }} title={`Draft “${draft.subject || "message"}”`} size="fill" />
@@ -195,7 +195,9 @@ function Answers({ messageId, color }: { messageId: string; color?: string }) {
     <details className="answers" onToggle={(event) => setOpen(event.currentTarget.open)}>
       <summary>Show the message this answers</summary>
       {open && original.isPending && <Skeleton lines={2} label="Loading the message" />}
-      {open && original.isError && <Banner>{errorText(original.error)}</Banner>}
+      {open && original.isError && (
+        isNotFound(original.error) ? <p className="muted small">That message was deleted.</p> : <Banner>{errorText(original.error)}</Banner>
+      )}
       {open && original.data && <ReplyContext original={original.data} color={color} />}
     </details>
   );

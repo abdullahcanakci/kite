@@ -301,6 +301,9 @@ function NotificationsSection({ status, browser }: { status: PushStatus; browser
       {content}
       {error && <Banner>{error}</Banner>}
       {status.available && (
+        <p className="muted small">Projects you mute on the Projects screen send no notifications to any device.</p>
+      )}
+      {status.available && (
         <p className="muted small">
           Notifications reach a device even after its Cloudflare Access session ends. To stop them, remove the device below.
         </p>

@@ -81,6 +81,7 @@ describe("approval page", () => {
     expect((name as HTMLInputElement).value).toBe("Claude Code");
     fireEvent.change(name, { target: { value: "Laptop Claude" } });
     fireEvent.click(screen.getByRole("checkbox", { name: "Northwind" }));
+    expect((screen.getByRole("checkbox", { name: "Delete mail" }) as HTMLInputElement).checked).toBe(false);
     fireEvent.click(within(screen.getByRole("group", { name: "Email" })).getByRole("checkbox", { name: "Read" }));
     fireEvent.click(screen.getByRole("checkbox", { name: "billing@northwind.example" }));
     fireEvent.click(screen.getByRole("button", { name: "Allow connection" }));
@@ -96,6 +97,7 @@ describe("approval page", () => {
             email_draft: false,
             email_send_template: false,
             email_send_free: false,
+            email_delete: false,
             templates_read: false,
             templates_write: false,
           },
@@ -113,7 +115,7 @@ describe("approval page", () => {
           project_id: "p1",
           project_name: "Northwind",
           project_domain: "northwind.example",
-          permissions: { email_read: true, email_draft: false, email_send_template: false, email_send_free: false, templates_read: true, templates_write: false },
+          permissions: { email_read: true, email_draft: false, email_send_template: false, email_send_free: false, email_delete: false, templates_read: true, templates_write: false },
           sender_address_ids: [],
         },
       ],

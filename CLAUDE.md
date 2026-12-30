@@ -26,8 +26,8 @@ anyone, human or agent, changing it.
 - **Every service function takes an `Actor`** (`src/auth/actor.ts`) and checks it. The HTTP API
   and the MCP tools are thin: they parse input, call a service, shape output. No operation exists
   in only one of them, and no permission check lives in a route.
-- **Permissions are per project:** email (read, draft, send with templates, send free-form),
-  templates (read, write), and the sender addresses the agent may use.
+- **Permissions are per project:** email (read, draft, send with templates, send free-form,
+  delete), templates (read, write), and the sender addresses the agent may use.
 - **A draft goes out only when the owner approves it.** An agent sends directly only with a send
   permission.
 - **Message HTML is hostile.** It is rendered only inside a sandboxed iframe without scripts or

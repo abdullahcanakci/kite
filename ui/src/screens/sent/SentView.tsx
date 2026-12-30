@@ -12,6 +12,7 @@ import { useToast } from "../../components/Toast";
 import { errorText, isNotFound } from "../../lib/errors";
 import { longDate } from "../../lib/format";
 import { PageHeader } from "../../shell/PageHeader";
+import { DeleteMessage } from "../inbox/DeleteMessage";
 import { OutboundMeta } from "./outbound";
 
 /** Mirrors STUCK_AFTER_MS in src/services/outbound.ts: only then may the owner settle a send by hand. */
@@ -64,7 +65,7 @@ export function SentView({ messageId, projects, backTo }: SentViewProps) {
       ) : (
         <Banner tone="warning">The body of this message is missing from storage.</Banner>
       )}
-      <SentActions message={detail} />
+      <SentActions message={detail} backTo={backTo} />
     </article>
   );
 }
@@ -244,11 +245,12 @@ function DeliveryEvents({ events, status }: { events: DeliveryEventView[]; statu
 }
 
 /** Send again copies the message into a new one; a bounced one starts with the recipient empty. */
-function SentActions({ message }: { message: MessageDetail }) {
+function SentActions({ message, backTo }: { message: MessageDetail; backTo: string }) {
   const navigate = useNavigate();
   const copy = `/compose?copy=${encodeURIComponent(message.id)}`;
   return (
     <div className="reader-actions reader-actions-text">
+      <DeleteMessage message={message} onDeleted={() => navigate(backTo)} />
       {message.has_raw && (
         <Button onClick={() => window.location.assign(api.rawMessageUrl(message.id))}>Download original (.eml)</Button>
       )}

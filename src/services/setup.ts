@@ -4,7 +4,7 @@ import { accountId, CloudflareError, isCloudflareId, resourceId, zoneId } from "
 import { AppError, badRequest, now } from "../lib/util";
 import { all, run } from "./db";
 import { checkProjectDns, type DnsCheckResult, type DnsResolver, dohResolver, mxValue } from "./dns";
-import { type Address, getProjectDetail, type Project, type ProjectDetail, projectRow, type ProjectRow } from "./projects";
+import { type Address, getProjectDetail, type Project, type ProjectDetail, projectRow, type ProjectRow, toProject } from "./projects";
 import {
   type Automation,
   automation,
@@ -215,7 +215,11 @@ export async function runSetup(
   }
   const resolve = deps.resolve ?? dohResolver();
   const results = new Map<SetupStepKey, Outcome>();
-  const project: Project & { sending_subdomain_id: string | null; events_subscription_id: string | null } = { ...row };
+  const project = {
+    ...toProject(row),
+    sending_subdomain_id: row.sending_subdomain_id,
+    events_subscription_id: row.events_subscription_id,
+  };
 
   const zone = await step(auto, "Zone: Read", () => zoneStep(env, auto, project));
   results.set("zone", zone);

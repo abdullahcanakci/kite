@@ -4,8 +4,9 @@ import { REGISTRATION_LIMITS } from "../src/auth/oauth-endpoints";
 import type { Env } from "../src/env";
 import { generateKey, hashKey } from "../src/auth/keys";
 import { first } from "../src/services/db";
+import { createDraft } from "../src/services/outbound";
 import { accessEnv, call, json, ORIGIN, token } from "./api-helpers";
-import { env, makeProject, type TestProject } from "./helpers";
+import { env, makeProject, owner, type TestProject } from "./helpers";
 import { agentKey, callTool, mcpFetch, rpc } from "./mcp-helpers";
 import {
   approve,
@@ -197,6 +198,7 @@ describe("approval", () => {
           email_draft: true,
           email_send_template: false,
           email_send_free: false,
+          email_delete: false,
           templates_read: false,
           templates_write: false,
         },
@@ -445,6 +447,24 @@ describe("the token on /mcp", () => {
     expect((await projectsSeenBy(tokens.access_token))[0]!.permissions).toEqual(["templates_read", "templates_write"]);
     await call(`/api/agents/${agentId}`, { method: "PATCH", body: { grants: [] } });
     expect(await projectsSeenBy(tokens.access_token)).toEqual([]);
+  });
+
+  it("may delete mail only when the owner allowed it at approval", async () => {
+    const tp = await makeProject();
+    const connected = async (permissions: Parameters<typeof grantFor>[1]) =>
+      (await connect(await registerClient(), { grants: grantFor(tp, permissions) })).tokens.access_token;
+    const cleaner = await connected(["email_delete"]);
+    const reader = await connected(["email_read"]);
+    expect((await projectsSeenBy(cleaner))[0]!.permissions).toEqual(["email_delete"]);
+    const { message } = await createDraft(env, owner(), {
+      project_id: tp.project.id,
+      from: `hello@${tp.project.domain}`,
+      to: "c@outside.example",
+      subject: "S",
+      text: "T",
+    });
+    expect((await callTool(reader, "delete_message", { id: message.id })).data.error.code).toBe("forbidden");
+    expect((await callTool(cleaner, "delete_message", { id: message.id })).isError).toBe(false);
   });
 
   it("records last_used_at", async () => {

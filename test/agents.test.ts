@@ -18,6 +18,7 @@ const none = {
   email_draft: false,
   email_send_template: false,
   email_send_free: false,
+  email_delete: false,
   templates_read: false,
   templates_write: false,
 };
@@ -59,7 +60,7 @@ describe("createAgent", () => {
     expect(JSON.stringify(await getAgent(env, owner(), created.id))).not.toContain(stored.key_hash);
   });
 
-  it("returns grants per project with all six permissions and sender ids", async () => {
+  it("returns grants per project with all permissions and sender ids", async () => {
     const { project, addresses } = await makeProject({ name: "Shop" });
     const { agent: created } = await createAgent(env, owner(), {
       name: "Shop bot",
@@ -314,7 +315,7 @@ describe("only the owner manages agents", () => {
     const { agent: created } = await createAgent(env, owner(), { name: "Target" });
     const strong = agent({
       [project.id]: {
-        permissions: ["email_read", "email_draft", "email_send_template", "email_send_free", "templates_read", "templates_write"],
+        permissions: ["email_read", "email_draft", "email_send_template", "email_send_free", "email_delete", "templates_read", "templates_write"],
       },
     });
     const calls: (() => Promise<unknown>)[] = [

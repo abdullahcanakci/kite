@@ -28,6 +28,7 @@ interface GrantRow {
   email_draft: number;
   email_send_template: number;
   email_send_free: number;
+  email_delete: number;
   templates_read: number;
   templates_write: number;
 }

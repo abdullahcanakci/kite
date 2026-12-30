@@ -15,10 +15,11 @@ import {
 import type { Address, ProjectDetail } from "../../api/types";
 import { Banner } from "../../components/Banner";
 import { Button } from "../../components/Button";
+import { Chip } from "../../components/Chip";
 import { ColorPicker } from "../../components/ColorPicker";
 import { ConfirmDialog } from "../../components/ConfirmDialog";
 import { EmptyState } from "../../components/EmptyState";
-import { TextField } from "../../components/Field";
+import { Checkbox, TextField } from "../../components/Field";
 import { ProjectDot } from "../../components/ProjectDot";
 import { Skeleton, SkeletonRows } from "../../components/Spinner";
 import { useToast } from "../../components/Toast";
@@ -67,6 +68,7 @@ export function ProjectsScreen() {
                   <span className="mono">{project.domain}</span>
                   <span className="row-chips">
                     <ProjectStatusChips project={project} />
+                    {project.notifications_muted && <Chip>Muted</Chip>}
                   </span>
                 </Link>
               </li>
@@ -130,6 +132,7 @@ function ProjectDetailPane({ projectId }: { projectId: string }) {
 function ProjectForm({ project }: { project: ProjectDetail }) {
   const [name, setName] = useState(project.name);
   const [color, setColor] = useState(project.color);
+  const [muted, setMuted] = useState(project.notifications_muted);
   const [editing, setEditing] = useState<Address | "new" | null>(null);
   const [removing, setRemoving] = useState(false);
   const update = useUpdateProject(project.id);
@@ -137,10 +140,11 @@ function ProjectForm({ project }: { project: ProjectDetail }) {
   const notify = useToast();
   const navigate = useNavigate();
   const { available: automated } = useSetupAvailable();
-  const dirty = name.trim() !== project.name || color.toUpperCase() !== project.color.toUpperCase();
+  const muteChanged = muted !== project.notifications_muted;
+  const dirty = name.trim() !== project.name || color.toUpperCase() !== project.color.toUpperCase() || muteChanged;
 
   async function save() {
-    await update.mutateAsync({ name: name.trim(), color });
+    await update.mutateAsync({ name: name.trim(), color, ...(muteChanged && { notifications_muted: muted }) });
     notify("Project saved");
   }
 
@@ -177,6 +181,18 @@ function ProjectForm({ project }: { project: ProjectDetail }) {
           <div className="grow-260">
             <ColorPicker value={color} onChange={setColor} />
           </div>
+        </div>
+
+        <div className="project-mute">
+          <Checkbox
+            label="Mute notifications"
+            aria-describedby="mute-hint"
+            checked={muted}
+            onChange={(event) => setMuted(event.target.checked)}
+          />
+          <p id="mute-hint" className="field-hint">
+            No push notifications for this project’s mail, drafts or bounces.
+          </p>
         </div>
 
         <DomainStatus project={project} />

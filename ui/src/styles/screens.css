@@ -52,6 +52,10 @@
   gap: var(--sp-5);
 }
 
+.project-mute .check {
+  min-height: var(--control-h);
+}
+
 .grow-200 {
   flex: 1 1 200px;
 }
@@ -618,6 +622,11 @@
 
 .conversation-preview {
   color: var(--c-ink);
+}
+
+.conversation-actions {
+  display: flex;
+  justify-content: flex-end;
 }
 
 .reader-actions {

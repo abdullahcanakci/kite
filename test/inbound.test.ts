@@ -79,6 +79,30 @@ describe("handleInbound", () => {
     expect(await rowsFor(project.id)).toHaveLength(1);
   });
 
+  it("delivers a plus address to its base address without a catch-all, keeping the tag in envelope_to", async () => {
+    const { project } = await makeProject({ addresses: [{ local_part: "signup", copy_to: "me@personal.example" }] });
+    const message = await deliver(rawMessage({}), `Signup+Run1@${project.domain}`);
+    expect(message.rejected).toBeNull();
+    expect(message.forward).toHaveBeenCalledWith("me@personal.example"); // the base address's own settings apply
+    expect((await rowsFor(project.id)).map((row) => row.envelope_to)).toEqual([`signup+run1@${project.domain}`]);
+  });
+
+  it("rejects a plus address with neither a base address nor a catch-all, and one that is only a tag", async () => {
+    const { project } = await makeProject({ addresses: ["signup"] });
+    for (const local of ["nobody+run1", "+signup"]) {
+      expect((await deliver(rawMessage({}), `${local}@${project.domain}`)).rejected).toBe("Address not found");
+    }
+    expect(await rowsFor(project.id)).toHaveLength(0);
+  });
+
+  it("stores one message sent to two tags of an address twice, and each redelivery once", async () => {
+    const { project } = await makeProject({ addresses: ["signup"] });
+    const raw = rawMessage({ messageId: "<two-tags@outside.example>" });
+    for (const tag of ["a", "b", "a"]) await deliver(raw, `signup+${tag}@${project.domain}`);
+    const rows = await rowsFor(project.id);
+    expect(rows.map((row) => row.envelope_to).sort()).toEqual([`signup+a@${project.domain}`, `signup+b@${project.domain}`]);
+  });
+
   it("rejects messages over 25 MiB without reading them", async () => {
     const { project } = await makeProject();
     const message = await deliver(rawMessage({}), `hello@${project.domain}`, { rawSize: MAX_INBOUND_BYTES + 1 });

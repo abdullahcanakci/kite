@@ -16,6 +16,7 @@ import { fileSize, localPart, longDate } from "../../lib/format";
 import { PageHeader } from "../../shell/PageHeader";
 import { InlineReply } from "../compose/Reply";
 import { authorName } from "../sent/outbound";
+import { DeleteMessage } from "./DeleteMessage";
 
 interface MessageViewProps {
   messageId: string;
@@ -61,6 +62,7 @@ export function MessageView({ messageId, projects, backTo }: MessageViewProps) {
   const project = projects.get(detail.project_id);
   const others = thread.data ? thread.data.messages.filter((item) => !HIDDEN.has(item.status)) : [];
   const conversation = others.length > 1 ? [...others].reverse() : null;
+  const leave = () => navigate(backTo);
 
   return (
     <article className="detail reader" aria-label={detail.subject || "Message"}>
@@ -69,16 +71,20 @@ export function MessageView({ messageId, projects, backTo }: MessageViewProps) {
         back={back}
         title={detail.subject || "(no subject)"}
         actions={
-          detail.has_raw ? (
-            <Menu
-              label="More actions for this message"
-              items={[{ label: "Download original (.eml)", onSelect: () => window.location.assign(api.rawMessageUrl(detail.id)) }]}
-            />
-          ) : undefined
+          <>
+            {/* In a conversation each message has its own. */}
+            {!conversation && <DeleteMessage message={detail} onDeleted={leave} />}
+            {detail.has_raw && (
+              <Menu
+                label="More actions for this message"
+                items={[{ label: "Download original (.eml)", onSelect: () => window.location.assign(api.rawMessageUrl(detail.id)) }]}
+              />
+            )}
+          </>
         }
       />
       {conversation ? (
-        <Conversation items={conversation} openId={detail.id} project={project} />
+        <Conversation items={conversation} openId={detail.id} project={project} onOpenDeleted={leave} />
       ) : (
         <>
           <MessageMeta message={detail} project={project} />
@@ -154,7 +160,18 @@ function Attachments({ attachments }: { attachments: AttachmentInfo[] | undefine
   );
 }
 
-function Conversation({ items, openId, project }: { items: MessageSummary[]; openId: string; project?: Project }) {
+function Conversation({
+  items,
+  openId,
+  project,
+  onOpenDeleted,
+}: {
+  items: MessageSummary[];
+  openId: string;
+  project?: Project;
+  /** The message the page is about was deleted; deleting another one stays here. */
+  onOpenDeleted: () => void;
+}) {
   return (
     <div className="conversation">
       <div className="cluster small">
@@ -162,13 +179,13 @@ function Conversation({ items, openId, project }: { items: MessageSummary[]; ope
         <span className="muted">{items.length} messages</span>
       </div>
       {items.map((item) => (
-        <ConversationItem key={item.id} summary={item} initiallyOpen={item.id === openId} />
+        <ConversationItem key={item.id} summary={item} initiallyOpen={item.id === openId} onDeleted={item.id === openId ? onOpenDeleted : undefined} />
       ))}
     </div>
   );
 }
 
-function ConversationItem({ summary, initiallyOpen }: { summary: MessageSummary; initiallyOpen: boolean }) {
+function ConversationItem({ summary, initiallyOpen, onDeleted }: { summary: MessageSummary; initiallyOpen: boolean; onDeleted?: () => void }) {
   const [open, setOpen] = useState(initiallyOpen);
   const detail = useMessage(open ? summary.id : undefined);
   const outbound = summary.direction === "out";
@@ -216,6 +233,9 @@ function ConversationItem({ summary, initiallyOpen }: { summary: MessageSummary;
           </div>
         </>
       )}
+      <div className="conversation-actions">
+        <DeleteMessage message={summary} label={`Delete the message from ${who}`} onDeleted={onDeleted} />
+      </div>
     </section>
   );
 }

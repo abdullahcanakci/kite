@@ -1,6 +1,6 @@
 import { type Actor, can, type Permission, reachable, requireOwner } from "../auth/actor";
 import type { Env } from "../env";
-import { badRequest, notFound } from "../lib/util";
+import { badRequest, normalizeAddress, notFound } from "../lib/util";
 import { all, first, marks } from "./db";
 import type { InlinePartInfo } from "./images";
 
@@ -122,6 +122,8 @@ export interface MessageFilter {
   status?: MessageStatus | MessageStatus[];
   thread_id?: string;
   q?: string;
+  /** One whole address: the envelope recipient or an entry of the To list, ignoring case. */
+  to?: string;
   /** Only messages the actor wrote: an agent's own drafts and sends, or the owner's. */
   mine?: boolean;
   /** Who wrote it: received mail is "external". */
@@ -287,9 +289,18 @@ export async function listMessages(env: Env, actor: Actor, filter: MessageFilter
     // instr() rather than LIKE: D1 refuses LIKE patterns past a small length, and instr has no
     // wildcards to escape. lower() folds ASCII only, as LIKE does.
     where.push(
-      "(instr(lower(subject), lower(?)) > 0 OR instr(lower(from_addr), lower(?)) > 0 OR instr(lower(to_addrs), lower(?)) > 0 OR instr(lower(preview), lower(?)) > 0)",
+      "(instr(lower(subject), lower(?)) > 0 OR instr(lower(from_addr), lower(?)) > 0 OR instr(lower(to_addrs), lower(?)) > 0 OR instr(lower(preview), lower(?)) > 0 OR instr(lower(coalesce(envelope_to, '')), lower(?)) > 0)",
     );
-    args.push(q, q, q, q);
+    args.push(q, q, q, q, q);
+  }
+  if (filter.to !== undefined) {
+    // Refused rather than cut short or ignored when malformed: an exact filter must not match other mail.
+    const to = normalizeAddress(filter.to);
+    // An unreadable to_addrs counts as no recipients, as in toSummary, instead of failing the list.
+    where.push(
+      "(lower(envelope_to) = ? OR EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(to_addrs) THEN to_addrs ELSE '[]' END) WHERE lower(value) = ?))",
+    );
+    args.push(to, to);
   }
   if (filter.cursor) {
     const [createdAt, id] = decodeCursor(filter.cursor);

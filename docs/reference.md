@@ -8,6 +8,10 @@ sources are in `docs/cloudflare-notes.md`. Paths below are relative to the repos
 
 - **One Worker.** `email()` takes inbound mail from Cloudflare Email Routing; `fetch()` serves the
   API, the panel and `/mcp`.
+- **Inbound lookup.** A recipient belongs to the project with its domain, and there to its exact
+  address, else the address without its tag (`user+tag@` is filed under `user@`, cut at the first
+  `+`), else the catch-all; otherwise it is rejected. The full recipient is kept as `envelope_to`.
+  Sending from a plus address is allowed only if it is itself an address of the project.
 - **Sending** goes through Cloudflare Email Sending (the `send_email` binding).
 - **Storage.** D1 holds metadata (projects, addresses, templates, agents, message rows). R2 holds raw
   messages and bodies; bodies never go into D1.
@@ -16,11 +20,12 @@ sources are in `docs/cloudflare-notes.md`. Paths below are relative to the repos
 - **Agents** call `/mcp` with a key Kite issues (headless agents), or with an OAuth access token
   Kite issues after the owner approves a Claude app in the browser (agents of kind `oauth`,
   `docs/mcp-oauth.md`). Either way the agent is scoped per project (read mail, draft, send with
-  templates, send free-form, read templates, write templates) and to the sender addresses the owner
+  templates, send free-form, delete mail, read templates, write templates) and to the sender addresses the owner
   picks. Only a key's SHA-256 hash is stored; OAuth tokens live hashed in the `OAUTH_KV` namespace.
   Keys can be rotated or revoked; apps can be edited or disconnected.
 - **Drafts.** An agent without a send permission leaves drafts; mail goes out only when the owner
   approves it.
+- **Deleting** a message is permanent; see "Deleting messages".
 - The panel and the MCP tools call the same service functions, which do every permission check.
 
 ## HTTP API (`/api`)
@@ -42,7 +47,7 @@ when Cloudflare accepted it, 502 with `sent: false` and an `error` when it did n
 | `GET /api/me` | `{ email }` of the signed-in owner |
 | `GET /api/counts` | `{ drafts_pending }`: agents' drafts waiting for approval, all projects |
 | `GET, POST /api/projects` | List, create |
-| `GET, PATCH, DELETE /api/projects/:id` | Read (with addresses and the last DNS check), update name and colour, delete |
+| `GET, PATCH, DELETE /api/projects/:id` | Read (with addresses and the last DNS check), update `name`, `color` and `notifications_muted` (boolean; see "Push notifications"), delete |
 | `POST /api/projects/:id/dns-check` | Look the project's records up in public DNS, store the statuses: `{ project, dns }` |
 | `GET /api/setup` | `{ available, missing }`: whether Cloudflare setup automation is configured (`missing` names variables, never values) |
 | `GET /api/zones` | `{ available, zones }`: the account's zones for the domain picker, each with the `project_id` that uses it |
@@ -52,13 +57,15 @@ when Cloudflare accepted it, 502 with `sent: false` and an `error` when it did n
 | `POST /api/projects/:id/templates`, `GET, PATCH, DELETE /api/projects/:id/templates/:templateId` | Templates |
 | `POST /api/projects/:id/templates/:templateId/render` | Preview with `{ variables, use_samples? }` |
 | `POST /api/templates/preview` | Preview unsaved content: `{ project_id, subject, html?, text?, samples?, variables?, use_samples? }`; nothing is stored |
-| `GET /api/messages` | List; filters `project_id`, `direction`, `status` (comma list), `author_kind` (`external`, `owner`, `agent`), `thread_id`, `q`, `limit`, `cursor` |
+| `GET /api/messages` | List; filters `project_id`, `direction`, `status` (comma list), `author_kind` (`external`, `owner`, `agent`), `thread_id`, `q`, `to`, `limit`, `cursor`. See "Finding messages" |
 | `GET /api/messages/:id`, `GET /api/messages/:id/raw` | Read; download the `.eml` (always an attachment) |
 | `GET /api/messages/:id/inline/:cid` | One embedded image of a received message, by Content-ID (URL-encoded, without `cid:` or brackets, at most 500 characters, no control characters). Parsed from the raw message on each request. PNG, JPEG, GIF or WebP by magic bytes, at most 5 MB; 415 `not_an_image` otherwise (SVG included), 413 `image_too_large`, 404 when the message has no such part. Image bytes, not JSON (see "Image responses") |
 | `GET /api/messages/:id/remote-image?url=` | A remote image of the message, fetched by the Worker (see "Remote-image proxy"). 404 when the message does not use `url` as an image, 422 `image_refused`, 413 `image_too_large`, 415 `not_an_image`, 429 `image_limit`, 502 `image_fetch_failed`, 504 `image_timeout` |
 | `GET, POST /api/projects/:id/image-senders`, `DELETE /api/projects/:id/image-senders/:address` | Senders whose remote images the panel loads without asking: `{ senders }`; add `{ address }` → 201 `{ sender }` (adding one twice changes nothing); remove (404 when not listed) |
 | `POST /api/messages` | `{ mode: "send" \| "draft", ... }` |
 | `PATCH /api/messages/:id` | Edit a draft |
+| `DELETE /api/messages/:id` | Delete a message for good: 204; 409 while it is being sent. See "Deleting messages" |
+| `POST /api/messages/delete` | Delete up to 100: `{ ids }` → 200 `{ deleted, results: [{ id, deleted, error? }] }` |
 | `POST /api/messages/:id/approve` | Send a draft; `{ version }` from the draft as shown, else 409 `draft_changed` |
 | `POST /api/messages/:id/discard`, `.../retry`, `.../resolve` | Discard a draft, resend a failed one, settle one stuck in `sending` (`{ outcome }`) |
 | `GET, POST /api/agents`, `GET, PATCH, DELETE /api/agents/:id` | Agents; the key is in the create response only |
@@ -71,6 +78,45 @@ when Cloudflare accepted it, 502 with `sent: false` and an `error` when it did n
 | `POST /api/push/subscriptions` | Add or update this device: `{ subscription: PushSubscription.toJSON(), old_endpoint?, label?, events?, hide_details? }` → 201 `{ subscription }`. 400 for an endpoint off the push-service allowlist or bad keys; 409 `push_unavailable` without a key; 409 past 20 devices |
 | `PATCH, DELETE /api/push/subscriptions/:id` | Change `label`, `events` (`inbound`, `drafts`, `delivery`: booleans) or `hide_details`; remove the device |
 | `POST /api/push/subscriptions/:id/test` | Send a test notification to that device: `{ delivered, removed, error }` |
+
+### Finding messages
+
+`GET /api/messages` and the MCP tool `list_messages` take the same two recipient searches:
+
+- `q` (`query` in MCP): text anywhere in the subject, the From and To addresses, the preview, or
+  `envelope_to`, the address a received message was delivered to.
+- `to`: one whole address, ignoring case. Matches `envelope_to` or an entry of the To list, so it also
+  finds mail whose To header names someone else (Bcc). `user@` does not match `user+tag@`. Anything
+  that is not one address is a 400 (a tool error in MCP).
+
+In a URL, write the `+` of a plus address as `%2B`: a bare `+` means a space, and is refused in `to`.
+With curl, `-G --data-urlencode "to=signup+run1@example.com"` does it. Every message in a list or read
+alone has `envelope_to` (null for outbound).
+
+### Deleting messages
+
+`DELETE /api/messages/:id`, `POST /api/messages/delete` and the MCP tool `delete_message`
+(`src/services/deletion.ts`). There is no trash and no undo.
+
+- **Who.** The owner, any message. An agent, any message of a project where it has `email_delete`,
+  which is off by default and enough by itself (it does not need or give `email_read`). An agent that
+  can see a message but not delete it gets 403; one that can do neither gets the same 404 as for an
+  id that does not exist.
+- **What.** Any direction and status except `sending` (409 `conflict`; settle one that is stuck with
+  `resolve` first). A deleted draft is never sent.
+- **What goes.** The row and its delivery events in D1, then the raw message, the body and the cached
+  remote images in R2. If R2 fails after the row is gone, the call still succeeds and the keys left
+  behind are logged; deleting the project removes them.
+- **Bulk** answers per id (`not_found`, `forbidden` or `conflict`), and one refusal does not stop the
+  others. Only an invalid list is a 400. The MCP tool takes one id or a list, and a list of which
+  nothing was deleted is a tool error.
+- **What stays.** The rest of a conversation keeps its `thread_id` and `in_reply_to`, which may then
+  name a message that is gone. A reply draft whose original was deleted can be edited and sent, but
+  goes out without `In-Reply-To`. A bounced address stays on the bounce list.
+- **No tombstones.** If Cloudflare delivers a message again after it was deleted, it is stored again.
+  A delivery event that arrives after its message was deleted is stored without a message; as for any
+  event whose id matches nothing, it is first matched by sender, recipient and subject, so it can
+  attach to another message sent in the 24 hours before it that has all three in common.
 
 ### Images in messages
 
@@ -111,7 +157,7 @@ this has no `inline` field, and the panel asks for every `cid:` the HTML names.
    image is served without fetching. The same objects count the limits: 40 images or 25 MB per
    message, after which new images get 429 `image_limit`. Requests that run at the same moment can
    each pass the check, so a message can exceed the limit by at most the panel's 4 parallel
-   requests. Deleting a project deletes its `cache/` prefix.
+   requests. Deleting a message deletes its cached images, and deleting a project its `cache/` prefix.
 
 **Why R2 and not the Cache API.** The Cache API is per data centre and cannot be cleared by
 project. R2 keeps the image wherever the owner opens the message, and deleting a project removes
@@ -238,6 +284,11 @@ headers. `src/services/push.ts` stores devices (`push_subscriptions`, migration 
   - a sent message's status first moving to `bounced` or `failed` from `sent` or `delivered`. A
     repeated event, or `failed` then `bounced`, does not notify again. Send failures at send time are
     shown to whoever sent and do not notify.
+- **Muted projects.** `projects.notifications_muted` (migration 0009, default off; owner only, by
+  `PATCH /api/projects/:id`) makes `notify` return before any push service is contacted, for all three
+  triggers and every device. Only push changes: mail is stored and listed, drafts wait for approval and
+  delivery events are recorded as usual. Every project the API returns has the flag, and so does
+  `list_projects` in MCP, where it is read-only. A device's test notification belongs to no project and is still sent.
 - **Sending.** At most 20 devices per event, in parallel, 5-second timeout each, no redirects, response
   body never read. 404 or 410 deletes the device; anything else increments `failure_count` and keeps
   `last_error` (`HTTP 429`, `Timed out`). TTL: a day for mail and bounces, three days for drafts.
@@ -288,7 +339,7 @@ Claude Code settings (not in the project):
 claude mcp add --transport http kite https://<your-host>/mcp --header "Authorization: Bearer ${KITE_KEY}"
 ```
 
-Tools: `list_projects`, `list_messages`, `get_message`, `list_templates`, `get_template`,
+Tools: `list_projects`, `list_messages`, `get_message`, `delete_message`, `list_templates`, `get_template`,
 `save_template`, `delete_template`, `draft_email`, `update_draft`, `discard_draft`, `list_drafts`,
 `send_email`. Every agent sees the same list; what a call may do is decided by the agent's grants,
 and a refused call is a tool error naming the missing permission. Drafts go out only when the owner

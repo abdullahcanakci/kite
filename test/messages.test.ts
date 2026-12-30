@@ -13,9 +13,13 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-async function receive(tp: TestProject, options: Parameters<typeof rawMessage>[0] = {}): Promise<MessageSummary> {
+async function receive(
+  tp: TestProject,
+  options: Parameters<typeof rawMessage>[0] = {},
+  envelopeTo = `hello@${tp.project.domain}`,
+): Promise<MessageSummary> {
   const messageId = options.messageId ?? `<${crypto.randomUUID()}@outside.example>`;
-  await handleInbound(fakeEmail(rawMessage({ ...options, messageId }), { to: `hello@${tp.project.domain}` }), env);
+  await handleInbound(fakeEmail(rawMessage({ ...options, messageId }), { to: envelopeTo }), env);
   const page = await listMessages(env, owner(), { project_id: tp.project.id, direction: "in", limit: 200 });
   return page.messages.find((message) => message.header_message_id === messageId)!;
 }
@@ -61,6 +65,59 @@ describe("listMessages", () => {
     expect(await list({ q: "THANKS" })).toEqual(["Invoice 100% paid"]);
     expect(await list({ q: "x".repeat(300) })).toEqual([]);
     expect((await appError(listMessages(env, owner(), { status: "bogus" as never }))).status).toBe(400);
+  });
+
+  it("finds mail by recipient: q in part of envelope_to, to as one whole address", async () => {
+    const tp = await makeProject();
+    const at = (local: string) => `${local}@${tp.project.domain}`;
+    // As with Bcc: the To header names someone else, so only the envelope has the plus address.
+    const hidden = await receive(tp, { subject: "Hidden", to: "list@outside.example" }, at("hello+run1"));
+    await receive(tp, { subject: "Other tag", to: at("hello+run12") }, at("hello+run12"));
+    await receive(tp, { subject: "Header only", to: `someone@outside.example, ${at("hello+header")}` });
+    await sendNow(env, owner(), { project_id: tp.project.id, from: at("hello"), to: ["buyer@outside.example"], subject: "Shipped", text: "Box" });
+    expect(hidden.envelope_to).toBe(at("hello+run1"));
+
+    const list = (filter: Parameters<typeof listMessages>[2]) =>
+      listMessages(env, owner(), { project_id: tp.project.id, ...filter }).then((page) => page.messages.map((m) => m.subject).sort());
+    expect(await list({ q: "HELLO+run1@" })).toEqual(["Hidden"]);
+    expect(await list({ q: "+run1" })).toEqual(["Hidden", "Other tag"]);
+    expect(await list({ q: "buyer@" })).toEqual(["Shipped"]); // outbound: envelope_to is null
+
+    expect(await list({ to: at("hello+run1") })).toEqual(["Hidden"]);
+    expect(await list({ to: ` ${at("Hello+RUN1").toUpperCase()} ` })).toEqual(["Hidden"]);
+    expect(await list({ to: at("hello+header") })).toEqual(["Header only"]);
+    expect(await list({ to: at("hello") })).toEqual(["Header only"]); // delivered to hello@; no tagged mail
+    expect(await list({ to: at("hello+run") })).toEqual([]);
+    expect(await list({ to: "buyer@outside.example" })).toEqual(["Shipped"]);
+    expect(await list({ to: "buyer@outside.example", direction: "in" })).toEqual([]);
+  });
+
+  it("refuses a to that is not one address, and tolerates an unreadable to_addrs", async () => {
+    const tp = await makeProject();
+    for (const to of ["", "hello", "hello run1@project.example", `${"x".repeat(320)}@project.example`]) {
+      expect((await appError(listMessages(env, owner(), { to }))).status).toBe(400);
+    }
+    const message = await receive(tp);
+    await run(env.DB, "UPDATE messages SET to_addrs = 'not json' WHERE id = ?", message.id);
+    const page = await listMessages(env, owner(), { project_id: tp.project.id, to: `hello@${tp.project.domain}` });
+    expect(page.messages.map((m) => m.id)).toEqual([message.id]);
+    // No envelope match, so the unreadable To list itself is looked at.
+    expect((await listMessages(env, owner(), { project_id: tp.project.id, to: "someone@outside.example" })).messages).toEqual([]);
+  });
+
+  it("keeps an agent's scope when filtering by recipient", async () => {
+    const readable = await makeProject();
+    const hidden = await makeProject();
+    const drafts = await makeProject();
+    const to = "shared@outside.example";
+    for (const tp of [readable, hidden, drafts]) await receive(tp, { subject: tp.project.id, to });
+    const agentActor = await makeAgent({
+      [readable.project.id]: { permissions: ["email_read"] },
+      [drafts.project.id]: { permissions: ["email_draft"], senders: [drafts.addresses.hello!.id] },
+    });
+    expect((await listMessages(env, agentActor, { to })).messages.map((m) => m.subject)).toEqual([readable.project.id]);
+    expect((await listMessages(env, agentActor, { q: `hello@${drafts.project.domain}` })).messages).toEqual([]);
+    expect((await appError(listMessages(env, agentActor, { project_id: hidden.project.id, to }))).status).toBe(404);
   });
 
   it("pages with a cursor and caps the limit", async () => {

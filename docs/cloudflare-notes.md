@@ -73,6 +73,33 @@ await message.forward(rcptTo);     // destination must be a verified address
 - 25 MiB inbound. 200 routing rules a domain.
 - Do not trust `headers.get("authentication-results")` for authentication decisions.
 
+### Subaddressing (added 2026-12-30)
+
+DOCUMENTED, "Subaddressing" on
+`developers.cloudflare.com/email-routing/setup/email-routing-addresses/`:
+
+- "Email Routing supports subaddressing, also known as plus addressing, as defined in RFC 5233."
+- It is enabled in the dashboard at Compute > Email Service > Email Routing > Settings.
+- Once enabled, `user+detail@example.com` is matched by the rule for `user@example.com`, and the
+  `+detail` part "is preserved in `message.to`". A rule for `user+detail@example.com` itself takes
+  precedence.
+
+DOCUMENTED, the API reference (`api/email-routing/settings/methods/get/` and `.../edit/`) and
+Cloudflare's published OpenAPI schema: the zone's settings have a boolean `support_subaddress`,
+"Whether subaddressing (plus-addressing) is honored when matching incoming mail against routing
+rules." `GET /zones/{zone}/email/routing` returns it and `PATCH` (or `PUT`) on the same path accepts
+it. Kite's setup automation neither reads nor sets it: turning it on is a manual step.
+
+Not documented:
+
+- Whether it is on or off by default.
+- What happens while it is off. Read literally, a plus address then matches no named rule: it goes
+  to the catch-all if one is enabled, and is rejected otherwise (INFERRED).
+
+None of this has been verified on a real account. Kite's own lookup (`routeFor` in
+`src/services/projects.ts`) follows the same order whatever the setting: exact address, address
+without the tag, catch-all. The setting only decides whether Cloudflare hands the message to Kite.
+
 ## DNS records (the DNS check)
 
 Read on 2026-12-20. The Email Routing pages Kite's task pointed at now redirect into the Email Service
@@ -213,6 +240,18 @@ D1 writes that change nothing. The API allows 1200 requests per 5 minutes per to
   `vitest.config.ts`, so each test can choose its own variables (2026-12-20).
 - D1 refuses a `LIKE` pattern past a small length ("LIKE or GLOB pattern too complex", seen with a
   300-character pattern on 2026-12-20). Text search uses `instr(lower(col), lower(?))` instead.
+
+## D1 behaviour that deleting messages relies on
+
+Read on 2026-12-30 (d1/sql-api/foreign-keys, d1/platform/limits, workers/platform/limits). DOCUMENTED:
+
+- D1 enforces foreign keys "by default", as with `PRAGMA foreign_keys = on`, and a query cannot turn
+  that off. So `ON DELETE CASCADE` removes a message's `delivery_events`. The test runtime does the same.
+- At most 100 bound parameters per query. Bulk delete passes its ids as one JSON parameter read with
+  `json_each`.
+- Subrequests to Cloudflare services (R2, D1): 1,000 per invocation on Free, apart from the 50 for
+  other requests; D1 queries 1,000 on Free. (On 2026-12-20 this file read the 50 as covering D1 too.)
+  A bulk delete of 100 makes about 100 R2 calls, to look for each message's cached images.
 
 ## Deploying (`scripts/deploy.mjs`)
 

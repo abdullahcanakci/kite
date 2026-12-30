@@ -81,6 +81,40 @@ describe("Projects", () => {
     expect(await screen.findByText("Project saved")).toBeTruthy();
   });
 
+  it("mutes a project's notifications, and marks muted projects in the list", async () => {
+    let muted = false;
+    const { calls } = mockApi({
+      ...baseRoutes,
+      "GET /api/projects": () => ({ body: { projects: [{ ...projectA, notifications_muted: muted }, projectB] } }),
+      "GET /api/projects/p1": () => ({ body: { project: projectDetail({ notifications_muted: muted }) } }),
+      "PATCH /api/projects/p1": (call) => {
+        muted = (call.body as { notifications_muted: boolean }).notifications_muted;
+        return { body: { project: { ...projectA, notifications_muted: muted } } };
+      },
+    });
+    renderApp("/projects/p1");
+    const toggle = (await screen.findByRole("checkbox", { name: "Mute notifications" })) as HTMLInputElement;
+    const save = screen.getByRole("button", { name: "Save" }) as HTMLButtonElement;
+    expect(toggle.checked).toBe(false);
+    expect(screen.getByText("No push notifications for this project’s mail, drafts or bounces.")).toBeTruthy();
+    expect(screen.queryByText("Muted")).toBeNull();
+
+    fireEvent.click(toggle);
+    expect(save.disabled).toBe(false);
+    fireEvent.click(save);
+    const list = screen.getByRole("region", { name: "Project list" });
+    const label = await within(list).findByText("Muted");
+    expect(label.closest("a")?.getAttribute("href")).toBe("/projects/p1");
+    expect(within(list).getAllByText("Muted")).toHaveLength(1);
+    expect(calls.find((call) => call.method === "PATCH")?.body).toEqual({ name: "Northwind", color: "#0B5E58", notifications_muted: true });
+    await waitFor(() => expect(save.disabled).toBe(true));
+
+    fireEvent.click(toggle);
+    fireEvent.click(save);
+    await waitFor(() => expect(within(list).queryByText("Muted")).toBeNull());
+    expect(calls.filter((call) => call.method === "PATCH").at(-1)?.body).toMatchObject({ notifications_muted: false });
+  });
+
   it("adds an address through the modal", async () => {
     const { calls } = mockApi({
       ...baseRoutes,

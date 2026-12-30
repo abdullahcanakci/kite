@@ -198,6 +198,16 @@ Then run the project's DNS check in the panel and send a test message to one of 
 A message arriving is the only proof that receiving works. An address's "Also send a copy to" forwards each
 message on, which Cloudflare allows only to a verified destination address in your account.
 
+**Plus addresses** (`signup+anything@example.com`), for example to give each test run its own
+recipient: Kite files them under `signup@` when that address exists and keeps the full recipient, so
+you can find the message by it.
+
+- Without a catch-all, turn on subaddressing for the domain in the Cloudflare dashboard: Compute ›
+  Email Service › Email Routing › Settings. Kite's setup does not do this for you.
+- With a catch-all, they reach Kite either way.
+
+This has not been tried on a real account yet; see `docs/cloudflare-notes.md`, "Subaddressing".
+
 ### 9. Connect an agent
 
 A Claude app (claude.ai, Claude Desktop, Claude Code) connects by URL with no key: see "Connect a
@@ -299,6 +309,10 @@ in <project>", "Draft waiting in <project>", or "A message bounced in <project>"
 extracted text only, cut to a short line, never message HTML. Tapping one opens that message in
 Kite. Each device can also choose which of the three events it gets.
 
+**Muting a project.** For a project whose mail is read by automation, such as a staging domain, turn on
+**Mute notifications** on the Projects screen and save. Its mail, drafts and bounces then notify no
+device. Nothing else changes: mail still arrives, and drafts still wait for your approval.
+
 **Push keeps arriving after your Access session ends.** A device that turned notifications on keeps
 getting them until it is removed. Signing out of Access does not stop them. Every device is listed
 on the This device page with a **Remove** button. A device the push service reports gone is removed
@@ -395,7 +409,7 @@ npm run ui:build
     addresses and local host names. It follows at most 3 redirects, checking each one, and gives
     up after 8 seconds. Images are capped at 5 MB each and 40 (25 MB) per message, and must be PNG,
     JPEG, GIF or WebP by their bytes. Fetched images are kept in R2 under `cache/`, so opening the
-    message again fetches nothing; they are deleted with their project.
+    message again fetches nothing; they are deleted with their message or project.
   - **Agents never get image bytes.** MCP results stay text.
 - **Tokens.** The deploy token (or your `wrangler login`) can deploy Workers and change D1, R2 and
   Queues in the account; keep it out of the repository. Kite's setup token is a Worker secret; see

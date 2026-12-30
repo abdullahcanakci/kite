@@ -7,6 +7,7 @@ import type { Permission } from "../auth/actor";
 import type { AgentKind, AgentView, AgentWithKey } from "../services/agents";
 import type { ConnectDecision, ConnectRequestView } from "../services/connect";
 import type { BouncedAddress } from "../services/delivery";
+import type { DeleteMessagesResult } from "../services/deletion";
 import type { DnsCheckResult } from "../services/dns";
 import type { ImageSender } from "../services/images";
 import type { AuthorKind, MessageCounts, MessageDetail, MessageDirection, MessagePage } from "../services/messages";
@@ -20,6 +21,7 @@ export type { AgentGrantView, AgentKind, AgentView, AgentWithKey, OAuthClientVie
 export type { ConnectDecision, ConnectRequestView } from "../services/connect";
 export type { Permission } from "../auth/actor";
 export type { BouncedAddress } from "../services/delivery";
+export type { DeleteOutcome } from "../services/deletion";
 export type { DnsCheck, DnsCheckResult, DnsCheckStatus, DnsRecordType } from "../services/dns";
 export type { ImageSender, InlinePartInfo } from "../services/images";
 export type {
@@ -69,6 +71,8 @@ export interface CreateProjectRequest {
 export interface UpdateProjectRequest {
   name?: string;
   color?: string;
+  /** True: no push notifications for this project's mail, drafts or bounces. */
+  notifications_muted?: boolean;
 }
 export interface ProjectListResponse {
   projects: Project[];
@@ -184,6 +188,7 @@ export interface MessageListQuery {
   author_kind?: AuthorKind;
   thread_id?: string;
   q?: string;
+  to?: string;
   limit?: number;
   cursor?: string;
 }
@@ -233,6 +238,13 @@ export interface SendResponse extends OutboundResult {
 
 /** Resolving a stuck message. */
 export type ResolveResponse = OutboundResult;
+
+/** POST /api/messages/delete: deletes for good. At most 100 ids. */
+export interface DeleteMessagesRequest {
+  ids: string[];
+}
+/** HTTP 200 whenever `ids` was valid: read `results` for what was refused. */
+export type DeleteMessagesResponse = DeleteMessagesResult;
 
 // ---- Agents
 

@@ -7,7 +7,7 @@ import { Button } from "../../components/Button";
 import { EmptyState } from "../../components/EmptyState";
 import { Skeleton } from "../../components/Spinner";
 import { useToast } from "../../components/Toast";
-import { errorText } from "../../lib/errors";
+import { errorText, isNotFound } from "../../lib/errors";
 import { type Sender, sendersOf } from "../../lib/senders";
 import { PageHeader } from "../../shell/PageHeader";
 import { ComposePage, useDirty, useLeaveWarning } from "./ComposePage";
@@ -26,9 +26,11 @@ export function ComposeScreen() {
   const copyId = params.get("copy") ?? undefined;
   const copy = useMessage(copyId);
   const copyTemplate = useTemplate(copy.data?.template_id ? copy.data.project_id : undefined, copy.data?.template_id ?? undefined);
+  // The copied message may be a reply to one that was deleted since: then there is nothing to answer.
+  const answers = useMessage(copy.data?.in_reply_to ?? undefined);
   const senders = useMemo(() => sendersOf(projects.data ?? []), [projects.data]);
 
-  if (projects.isPending || (copyId && (copy.isPending || (copy.data?.template_id && copyTemplate.isPending)))) {
+  if (projects.isPending || (copyId && (copy.isPending || (copy.data?.in_reply_to && answers.isPending) || (copy.data?.template_id && copyTemplate.isPending)))) {
     return (
       <div className="page">
         <PageHeader title="New message" back={BACK} level="page" />
@@ -59,7 +61,7 @@ export function ComposeScreen() {
   }
 
   const initial = copy.data
-    ? fromSentMessage(copy.data, copyTemplate.data ?? null, params.has("to") ? (params.get("to") ?? "") : undefined)
+    ? fromSentMessage(isNotFound(answers.error) ? { ...copy.data, in_reply_to: null } : copy.data, copyTemplate.data ?? null, params.has("to") ? (params.get("to") ?? "") : undefined)
     : emptyValues({ from: (senders.find((sender) => sender.project.id === params.get("project")) ?? senders[0]!).address });
   return <NewMessage initial={initial} senders={senders} />;
 }

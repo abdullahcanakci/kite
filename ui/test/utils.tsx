@@ -84,6 +84,7 @@ export const projectA: Project = {
   receiving_status: "unknown",
   sending_status: "unknown",
   dns_checked_at: null,
+  notifications_muted: false,
   created_at: AT,
 };
 

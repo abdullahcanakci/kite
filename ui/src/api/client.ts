@@ -189,6 +189,7 @@ export const api = {
   /** Sends the draft only if it is still at `version`; 409 `draft_changed` otherwise. */
   approveDraft: (id: string, version: string) =>
     request<SendResponse>("POST", `/messages/${enc(id)}/approve`, { body: { version }, sendRoute: true }),
+  deleteMessage: (id: string) => request<void>("DELETE", `/messages/${enc(id)}`),
   discardDraft: (id: string) => request<DraftResponse>("POST", `/messages/${enc(id)}/discard`),
   retryMessage: (id: string) => request<SendResponse>("POST", `/messages/${enc(id)}/retry`, { sendRoute: true }),
   resolveMessage: (id: string, body: ResolveRequest) => request<ResolveResponse>("POST", `/messages/${enc(id)}/resolve`, { body }),

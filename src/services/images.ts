@@ -101,7 +101,7 @@ async function sha256Hex(value: string): Promise<string> {
   return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-/** Where proxied images of a message are kept. Project deletion removes `cache/<project id>/`. */
+/** Where proxied images of a message are kept. Deleted with the message; project deletion removes `cache/<project id>/`. */
 export const imageCachePrefix = (projectId: string, messageId: string): string => `cache/${projectId}/${messageId}/`;
 
 const timedOutError = () => new AppError(504, "image_timeout", "The image host did not answer in time");

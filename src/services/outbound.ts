@@ -2,7 +2,7 @@ import { type Actor, maySendAs, require, requireOwner } from "../auth/actor";
 import { MESSAGE_ID } from "../email/inbound";
 import { sendMail } from "../email/mailer";
 import type { Env } from "../env";
-import { AppError, badRequest, conflict, forbidden, htmlToText, newId, normalizeAddress, now, oneLine, previewOf } from "../lib/util";
+import { AppError, badRequest, conflict, forbidden, htmlToText, newId, normalizeAddress, notFound, now, oneLine, previewOf } from "../lib/util";
 import { all, first, marks, run } from "./db";
 import { bodyKey, type MessageBody, type MessageRow, type MessageSummary, readBody, toSummary, versionOf, visibleRow } from "./messages";
 import { senderAddress } from "./projects";
@@ -182,8 +182,11 @@ function bodyOf(message: Composed): MessageBody {
   };
 }
 
+/** A row read again after a write. It can have been deleted in between, which is the usual 404. */
 async function rowById(env: Env, id: string): Promise<MessageRow> {
-  return (await first<MessageRow>(env.DB, "SELECT * FROM messages WHERE id = ?", id))!;
+  const row = await first<MessageRow>(env.DB, "SELECT * FROM messages WHERE id = ?", id);
+  if (!row) throw notFound("Message");
+  return row;
 }
 
 /** Warns about recipients that bounced or complained before. */
@@ -200,7 +203,10 @@ async function warningsFor(env: Env, projectId: string, to: string[]): Promise<s
 }
 
 async function result(env: Env, id: string): Promise<OutboundResult> {
-  const row = await rowById(env, id);
+  return resultOf(env, await rowById(env, id));
+}
+
+async function resultOf(env: Env, row: MessageRow): Promise<OutboundResult> {
   return { message: toSummary(row), warnings: await warningsFor(env, row.project_id, toSummary(row).to_addrs) };
 }
 
@@ -224,7 +230,10 @@ async function insertMessage(env: Env, actor: Actor, message: Composed, status: 
   return id;
 }
 
-/** Threading headers for a reply, only from a well-formed stored Message-ID. Nothing else is ever set. */
+/**
+ * Threading headers for a reply, only from a well-formed stored Message-ID. Nothing else is ever
+ * set. None when the original was deleted: the reply still goes out, unthreaded for the recipient.
+ */
 async function threadHeaders(env: Env, row: MessageRow): Promise<Record<string, string>> {
   if (!row.in_reply_to) return {};
   const original = await first<{ header_message_id: string | null }>(
@@ -267,23 +276,26 @@ async function deliver(env: Env, id: string): Promise<OutboundResult> {
   } catch (error) {
     sendError = error instanceof AppError ? error : new AppError(502, "send_failed", "The message could not be sent");
   }
+  // RETURNING, not a second read: once it is no longer 'sending' the message can be deleted, and a
+  // caller told "not found" about mail that went out might send it again.
+  let settled: MessageRow | null;
   if (sendError) {
-    await run(
+    settled = await first<MessageRow>(
       env.DB,
-      "UPDATE messages SET status = 'failed', error = ? WHERE id = ? AND status = 'sending'",
+      "UPDATE messages SET status = 'failed', error = ? WHERE id = ? AND status = 'sending' RETURNING *",
       sendError.message, id,
     );
   } else {
     // Cloudflare's id looks like a Message-ID locally; if it is one, replies to this message thread (unverified).
     const headerId = MESSAGE_ID.test(providerId) ? providerId : null;
-    await run(
+    settled = await first<MessageRow>(
       env.DB,
       `UPDATE messages SET status = 'sent', provider_id = ?, header_message_id = ?, sent_at = ?, error = NULL
-       WHERE id = ? AND status = 'sending'`,
+       WHERE id = ? AND status = 'sending' RETURNING *`,
       providerId || null, headerId, now(), id,
     );
   }
-  return result(env, id);
+  return resultOf(env, settled ?? (await rowById(env, id)));
 }
 
 /**
@@ -315,7 +327,8 @@ async function ownDraft(env: Env, actor: Actor, id: string): Promise<MessageRow>
 /**
  * Changes a draft. from, to and in_reply_to default to the draft's own. Content (template_id,
  * template_name, variables, subject, text, html) is replaced as a group: give none to keep it, or
- * give any to replace it all. Variables alone re-render the draft's current template.
+ * give any to replace it all. Variables alone re-render the draft's current template. A draft whose
+ * original was deleted stays editable, and stays in its thread.
  */
 export async function updateDraft(env: Env, actor: Actor, id: string, input: DraftUpdate): Promise<OutboundResult> {
   const row = await ownDraft(env, actor, id);
@@ -333,6 +346,9 @@ export async function updateDraft(env: Env, actor: Actor, id: string, input: Dra
   } else {
     content = { subject: row.subject, text: stored?.text ?? "", html: stored?.html ?? "" };
   }
+  const target = isSet(input.in_reply_to) ? input.in_reply_to : row.in_reply_to;
+  const targetGone =
+    row.in_reply_to !== null && target === row.in_reply_to && !(await first(env.DB, "SELECT 1 FROM messages WHERE id = ?", row.in_reply_to));
   const message = await compose(
     env,
     actor,
@@ -340,7 +356,7 @@ export async function updateDraft(env: Env, actor: Actor, id: string, input: Dra
       project_id: row.project_id,
       from: isSet(input.from) ? input.from : row.from_addr,
       to: isSet(input.to) ? input.to : toSummary(row).to_addrs,
-      in_reply_to: isSet(input.in_reply_to) ? input.in_reply_to : row.in_reply_to,
+      in_reply_to: targetGone ? null : target,
       ...content,
     },
     "draft",
@@ -354,13 +370,15 @@ export async function updateDraft(env: Env, actor: Actor, id: string, input: Dra
     `UPDATE messages SET from_addr = ?, to_addrs = ?, subject = ?, preview = ?, in_reply_to = ?, thread_id = ?,
        template_id = ?, template_name = ?, body_key = ?, size = ?
      WHERE id = ? AND status = 'draft' AND body_key IS ?`,
-    message.from, JSON.stringify(message.to), message.subject, previewOf(message.text), message.inReplyTo?.id ?? null,
-    message.inReplyTo?.thread_id ?? row.id, message.template?.id ?? null, message.template?.name ?? null,
+    message.from, JSON.stringify(message.to), message.subject, previewOf(message.text),
+    targetGone ? row.in_reply_to : (message.inReplyTo?.id ?? null),
+    targetGone ? row.thread_id : (message.inReplyTo?.thread_id ?? row.id),
+    message.template?.id ?? null, message.template?.name ?? null,
     newKey, bytes(message.text) + bytes(message.html), id, row.body_key,
   );
   if (!updated.meta.changes) {
     await env.MAIL.delete(newKey);
-    throw conflict("This draft was sent, discarded or edited meanwhile");
+    throw conflict("This draft was sent, discarded, deleted or edited meanwhile");
   }
   if (row.body_key) await env.MAIL.delete(row.body_key);
   return result(env, id);

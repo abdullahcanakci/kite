@@ -198,6 +198,7 @@ describe("This device: notifications", () => {
     expect(within(rows[1]!).queryByText("This device")).toBeNull();
     expect(within(rows[1]!).getByText(/Last attempt failed: HTTP 429 \(3 times in a row\)/)).toBeTruthy();
     expect(screen.getByText(/even after its Cloudflare Access session ends/)).toBeTruthy();
+    expect(screen.getByText(/Projects you mute on the Projects screen send no notifications/)).toBeTruthy();
   });
 
   it("a setting the server refuses flips back, with the reason shown", async () => {

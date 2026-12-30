@@ -50,6 +50,23 @@ describe("createProject", () => {
 });
 
 describe("updateProject", () => {
+  it("mutes and unmutes notifications: off by default, kept by other updates, booleans only, owner only", async () => {
+    const { project } = await makeProject();
+    expect(project.notifications_muted).toBe(false);
+    expect((await updateProject(env, owner(), project.id, { notifications_muted: true })).notifications_muted).toBe(true);
+    const renamed = await updateProject(env, owner(), project.id, { name: "Staging" });
+    expect(renamed).toMatchObject({ name: "Staging", notifications_muted: true });
+    expect((await listProjects(env, owner())).find((p) => p.id === project.id)!.notifications_muted).toBe(true);
+
+    for (const notifications_muted of ["false", 0, 1, null, {}]) {
+      expect((await appError(updateProject(env, owner(), project.id, { notifications_muted }))).status).toBe(400);
+    }
+    const robot = agent({ [project.id]: { permissions: ["email_read", "email_draft", "email_send_free", "templates_write"] } });
+    expect((await appError(updateProject(env, robot, project.id, { notifications_muted: false }))).status).toBe(403);
+    expect((await getProject(env, project.id)).notifications_muted).toBe(true);
+    expect((await updateProject(env, owner(), project.id, { notifications_muted: false })).notifications_muted).toBe(false);
+  });
+
   it("changes name and colour", async () => {
     const { project } = await makeProject();
     const updated = await updateProject(env, owner(), project.id, { name: " Renamed ", color: "#00aa00" });
@@ -167,6 +184,34 @@ describe("routeFor", () => {
   });
 });
 
+describe("routeFor with a plus address", () => {
+  const routed = async (recipient: string) => (await routeFor(env, recipient))?.address.local_part ?? null;
+
+  it("prefers the exact row, then the base address, then the catch-all", async () => {
+    const { project } = await makeProject({ addresses: ["signup", "signup+vip", "*"] });
+    expect(await routed(`signup+vip@${project.domain}`)).toBe("signup+vip");
+    expect(await routed(`Signup+Other@${project.domain}`)).toBe("signup");
+    expect(await routed(`signup+@${project.domain}`)).toBe("signup");
+    expect(await routed(`nobody+x@${project.domain}`)).toBe("*");
+  });
+
+  it("strips from the first plus", async () => {
+    const { project } = await makeProject({ addresses: ["signup", "signup+a"] });
+    expect(await routed(`signup+a+b@${project.domain}`)).toBe("signup");
+  });
+
+  it("finds nothing without a base address or catch-all, or when only a tag is left", async () => {
+    const { project } = await makeProject({ addresses: ["signup"] });
+    expect(await routed(`nobody+x@${project.domain}`)).toBeNull();
+    expect(await routed(`+signup@${project.domain}`)).toBeNull();
+  });
+
+  it("sends a leading-plus recipient to the catch-all", async () => {
+    const { project } = await makeProject({ addresses: ["signup", "*"] });
+    expect(await routed(`+signup@${project.domain}`)).toBe("*");
+  });
+});
+
 describe("senderAddress", () => {
   it("finds a sending address of the project, ignoring case and spaces", async () => {
     const { project, addresses } = await makeProject({ addresses: ["hello"] });
@@ -181,6 +226,11 @@ describe("senderAddress", () => {
     expect(await senderAddress(env, project.id, `noreply@${project.domain}`)).toBeNull();
     expect(await senderAddress(env, project.id, `*@${project.domain}`)).toBeNull();
     expect(await senderAddress(env, project.id, `nobody@${project.domain}`)).toBeNull();
+  });
+
+  it("does not accept a plus address of a sender", async () => {
+    const { project } = await makeProject({ addresses: ["hello"] });
+    expect(await senderAddress(env, project.id, `hello+tag@${project.domain}`)).toBeNull();
   });
 
   it("404s on an unknown project", async () => {

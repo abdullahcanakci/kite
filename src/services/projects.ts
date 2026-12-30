@@ -19,6 +19,8 @@ export interface Project {
   sending_status: ProjectStatus;
   /** When the last DNS check that reached DNS ran; null before the first. */
   dns_checked_at: string | null;
+  /** No push notifications for this project's events (services/push.ts). Nothing else changes. */
+  notifications_muted: boolean;
   created_at: string;
 }
 
@@ -26,7 +28,8 @@ export interface Project {
  * The row as stored: the last check's per-record detail is JSON, read only for one project's detail.
  * The setup columns are read by services/setup.ts only and are not part of a Project.
  */
-export type ProjectRow = Project & {
+export type ProjectRow = Omit<Project, "notifications_muted"> & {
+  notifications_muted: number;
   dns_checks: string | null;
   sending_subdomain_id: string | null;
   events_subscription_id: string | null;
@@ -34,14 +37,14 @@ export type ProjectRow = Project & {
   setup_at: string | null;
 };
 
-const toProject = ({
+export const toProject = ({
   dns_checks: _detail,
   sending_subdomain_id: _subdomain,
   events_subscription_id: _subscription,
   setup_steps: _steps,
   setup_at: _setupAt,
   ...project
-}: ProjectRow): Project => project;
+}: ProjectRow): Project => ({ ...project, notifications_muted: !!project.notifications_muted });
 
 function parseChecks(json: string | null): DnsCheck[] | null {
   if (!json) return null;
@@ -138,6 +141,8 @@ export interface ProjectAccess {
   id: string;
   name: string;
   domain: string;
+  /** The owner gets no push notifications for this project, drafts waiting for approval included. */
+  notifications_muted: boolean;
   permissions: Permission[];
   /** Full addresses the actor may draft or send as. */
   senders: string[];
@@ -158,6 +163,7 @@ export async function listProjectAccess(env: Env, actor: Actor): Promise<Project
       id: project.id,
       name: project.name,
       domain: project.domain,
+      notifications_muted: project.notifications_muted,
       permissions: actor.kind === "owner" ? [...PERMISSIONS] : PERMISSIONS.filter((permission) => grant?.permissions.has(permission)),
       senders: addresses
         .filter((address) => address.project_id === project.id && (actor.kind === "owner" || grant?.senders.has(address.id)))
@@ -197,7 +203,7 @@ export async function updateProject(
   env: Env,
   actor: Actor,
   id: string,
-  input: { name?: unknown; color?: unknown; receiving_status?: unknown; sending_status?: unknown },
+  input: { name?: unknown; color?: unknown; notifications_muted?: unknown; receiving_status?: unknown; sending_status?: unknown },
 ): Promise<Project> {
   requireOwner(actor);
   // Statuses say what DNS showed, so only the DNS check writes them (checkProjectDns).
@@ -207,9 +213,11 @@ export async function updateProject(
   const project = await getProject(env, id);
   const name = input.name === undefined ? project.name : String(input.name ?? "").trim().slice(0, 80);
   const color = input.color === undefined ? project.color : String(input.color);
+  const muted = input.notifications_muted === undefined ? project.notifications_muted : input.notifications_muted;
   if (!name) throw badRequest("A project needs a name");
   if (!COLOR.test(color)) throw badRequest("Colour must look like #1F4FD8");
-  await run(env.DB, "UPDATE projects SET name = ?, color = ? WHERE id = ?", name, color, id);
+  if (typeof muted !== "boolean") throw badRequest("notifications_muted must be true or false");
+  await run(env.DB, "UPDATE projects SET name = ?, color = ?, notifications_muted = ? WHERE id = ?", name, color, muted ? 1 : 0, id);
   return getProject(env, id);
 }
 
@@ -351,7 +359,11 @@ export async function deleteAddress(env: Env, actor: Actor, id: string, deps: Cl
   if (!result.meta.changes) throw notFound("Address");
 }
 
-/** The project and address rule that receive mail for a recipient, or null when Kite has none. */
+/**
+ * The project and address rule that receive mail for a recipient, or null when Kite has none. The
+ * exact address wins, then the address without its tag (`user+tag` is filed under `user`), then the
+ * catch-all.
+ */
 export async function routeFor(
   env: Env,
   recipient: string,
@@ -360,13 +372,14 @@ export async function routeFor(
   const row = await first<ProjectRow>(env.DB, "SELECT * FROM projects WHERE domain = ?", domain);
   if (!row) return null;
   const project = toProject(row);
-  const address =
-    (await first<Address>(env.DB, "SELECT * FROM addresses WHERE project_id = ? AND local_part = ?", project.id, local)) ??
-    (await first<Address>(env.DB, "SELECT * FROM addresses WHERE project_id = ? AND local_part = '*'", project.id));
+  const byLocal = (part: string) =>
+    first<Address>(env.DB, "SELECT * FROM addresses WHERE project_id = ? AND local_part = ?", project.id, part);
+  const plus = local.indexOf("+");
+  const address = (await byLocal(local)) ?? (plus > 0 ? await byLocal(local.slice(0, plus)) : null) ?? (await byLocal("*"));
   return address ? { project, address } : null;
 }
 
-/** The address row a From address belongs to, if the project has it and it may send. */
+/** The address row a From address belongs to, if the project has it and it may send. Exact only: no `+tag`. */
 export async function senderAddress(env: Env, projectId: string, from: string): Promise<Address | null> {
   const project = await getProject(env, projectId);
   const { local, domain } = splitAddress(from.trim().toLowerCase());

@@ -60,6 +60,12 @@ describe("projects and addresses", () => {
     const refused = await json(`/api/projects/${id}`, { method: "PATCH", body: { sending_status: "working" } });
     expect(refused.status).toBe(400);
 
+    expect(detail.body.project.notifications_muted).toBe(false);
+    const muted = await json(`/api/projects/${id}`, { method: "PATCH", body: { notifications_muted: true } });
+    expect(muted.body.project).toMatchObject({ name: "Shop 2", notifications_muted: true });
+    expect((await json(`/api/projects/${id}`, { method: "PATCH", body: { notifications_muted: "no" } })).status).toBe(400);
+    expect((await json<ProjectDetailResponse>(`/api/projects/${id}`)).body.project.notifications_muted).toBe(true);
+
     const addressId = address.body.address.id as string;
     const changed = await json(`/api/addresses/${addressId}`, { method: "PATCH", body: { can_send: false } });
     expect(changed.body.address.can_send).toBe(0);
@@ -174,6 +180,18 @@ describe("messages", () => {
     expect((await json(`/api/messages?status=nope`)).status).toBe(400);
     expect((await json(`/api/messages?limit=abc`)).status).toBe(400);
     expect((await json(`/api/messages/no-such-message`)).status).toBe(404);
+  });
+
+  it("filters by recipient with to; a plus must be encoded, and an empty or unencoded one is refused", async () => {
+    const tp = await makeProject();
+    const at = (tag: string) => `hello+${tag}@${tp.project.domain}`;
+    for (const tag of ["one", "two"]) {
+      await handleInbound(fakeEmail(rawMessage({ subject: tag, to: "list@outside.example" }), { to: at(tag) }), env);
+    }
+    const found = await json<MessageListResponse>(`/api/messages?project_id=${tp.project.id}&to=${encodeURIComponent(at("one"))}`);
+    expect(found.body.messages.map((m) => [m.subject, m.envelope_to])).toEqual([["one", at("one")]]);
+    expect((await json(`/api/messages?project_id=${tp.project.id}&to=${at("one")}`)).status).toBe(400);
+    expect((await json(`/api/messages?project_id=${tp.project.id}&to=`)).status).toBe(400);
   });
 
   it("downloads a received message as an attachment, never inline", async () => {

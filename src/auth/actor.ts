@@ -5,6 +5,7 @@ export type Permission =
   | "email_draft"
   | "email_send_template"
   | "email_send_free"
+  | "email_delete"
   | "templates_read"
   | "templates_write";
 
@@ -13,6 +14,7 @@ export const PERMISSIONS: Permission[] = [
   "email_draft",
   "email_send_template",
   "email_send_free",
+  "email_delete",
   "templates_read",
   "templates_write",
 ];

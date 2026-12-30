@@ -8,7 +8,7 @@ import { all, first, marks, run, stmt } from "./db";
 export type AgentKind = "headless" | "oauth";
 export const AGENT_KINDS: AgentKind[] = ["headless", "oauth"];
 
-/** The six permissions of one project as booleans, as the Agents screen shows them. */
+/** The permissions of one project as booleans, as the Agents screen shows them. */
 export type PermissionFlags = Record<Permission, boolean>;
 
 /** One project an agent can reach. Named apart from `Grant` in auth/actor.ts, which is the runtime form. */

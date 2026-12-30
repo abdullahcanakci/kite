@@ -4,6 +4,7 @@ import { handleInbound } from "../src/email/inbound";
 import { first } from "../src/services/db";
 import { revokeAgent } from "../src/services/agents";
 import { approveDraft } from "../src/services/outbound";
+import { updateProject } from "../src/services/projects";
 import { createTemplate } from "../src/services/templates";
 import { token } from "./api-helpers";
 import { env, makeProject, owner, type TestProject } from "./helpers";
@@ -11,6 +12,7 @@ import { fakeEmail, rawMessage } from "./mail";
 import { agentKey, callTool, LEGACY_VERSION, mcpFetch, modernRpc, rpc, rpcBody } from "./mcp-helpers";
 
 const ALL_TOOLS = [
+  "delete_message",
   "delete_template",
   "discard_draft",
   "draft_email",
@@ -49,7 +51,7 @@ async function receive(tp: TestProject, options: { subject?: string; text?: stri
 /** An agent with every permission in `tp`, sending as hello@. */
 const fullGrant = (tp: TestProject) => ({
   [tp.project.id]: {
-    permissions: ["email_read", "email_draft", "email_send_template", "email_send_free", "templates_read", "templates_write"] as const,
+    permissions: ["email_read", "email_draft", "email_send_template", "email_send_free", "email_delete", "templates_read", "templates_write"] as const,
     senders: [tp.addresses.hello!.id],
   },
 });
@@ -243,12 +245,16 @@ describe("/mcp tools", () => {
         id: tp.project.id,
         name: tp.project.name,
         domain: tp.project.domain,
+        notifications_muted: false,
         permissions: ["email_draft", "templates_read"],
         senders: [`hello@${tp.project.domain}`],
       },
     ]);
     expect(text).toContain(tp.project.id);
     expect(JSON.stringify(data)).not.toContain(other.project.id);
+
+    await updateProject(env, owner(), tp.project.id, { notifications_muted: true });
+    expect((await callTool(key, "list_projects")).data.projects[0].notifications_muted).toBe(true);
   });
 
   it("list_messages and get_message read mail by project id or domain; html only on request; no raw MIME", async () => {
@@ -274,6 +280,21 @@ describe("/mcp tools", () => {
 
     const withHtml = await callTool(key, "get_message", { id, include_html: true });
     expect(withHtml.data.message.body.html).toContain("<b>my</b>");
+  });
+
+  it("list_messages finds the mail delivered to one plus address with to", async () => {
+    const tp = await makeProject();
+    const at = (tag: string) => `hello+${tag}@${tp.project.domain}`;
+    for (const tag of ["one", "two"]) {
+      await handleInbound(fakeEmail(rawMessage({ subject: tag, to: "list@outside.example" }), { to: at(tag) }), env, createExecutionContext());
+    }
+    const { key } = await agentKey(grant(tp, ["email_read"]));
+    const found = await callTool(key, "list_messages", { project: tp.project.id, to: at("One") });
+    expect(found.isError).toBe(false);
+    expect(found.data.messages.map((m: { subject: string; envelope_to: string }) => [m.subject, m.envelope_to])).toEqual([["one", at("one")]]);
+    expect((await callTool(key, "list_messages", { project: tp.project.id, to: "" })).isError).toBe(true);
+    const { key: drafter } = await agentKey(grant(tp, ["email_draft"]));
+    expect((await callTool(drafter, "list_messages", { project: tp.project.id, to: at("one") })).data.messages).toEqual([]);
   });
 
   it("list_templates and get_template need templates_read and show variables and samples", async () => {

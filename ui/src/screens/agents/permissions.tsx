@@ -10,6 +10,7 @@ export const EMAIL_PERMISSIONS: { key: Permission; label: string; short: string 
   { key: "email_draft", label: "Draft", short: "draft" },
   { key: "email_send_template", label: "Send with templates", short: "send with templates" },
   { key: "email_send_free", label: "Send free-form", short: "send free-form" },
+  { key: "email_delete", label: "Delete mail", short: "delete" },
 ];
 
 export const TEMPLATE_PERMISSIONS: { key: Permission; label: string; short: string }[] = [
@@ -22,6 +23,7 @@ const NONE: PermissionFlags = {
   email_draft: false,
   email_send_template: false,
   email_send_free: false,
+  email_delete: false,
   templates_read: false,
   templates_write: false,
 };
@@ -59,15 +61,17 @@ export function grantRequests(drafts: GrantDrafts): AgentGrantRequest[] {
     .map(([projectId, draft]) => ({ project_id: projectId, permissions: draft.permissions, sender_address_ids: draft.senders }));
 }
 
-/** "Email: read, draft from billing@" and "Templates: read", or nothing allowed. */
+/** "Email: read, draft from billing@", "Can delete mail" and "Templates: read", or nothing allowed. */
 export function grantSummary(permissions: PermissionFlags, senderNames: string[]): string[] {
   const lines: string[] = [];
-  const email = EMAIL_PERMISSIONS.filter((item) => permissions[item.key]).map((item) => item.short);
+  const email = EMAIL_PERMISSIONS.filter((item) => item.key !== "email_delete" && permissions[item.key]).map((item) => item.short);
   if (email.length) {
     const writes = permissions.email_draft || permissions.email_send_template || permissions.email_send_free;
     const from = writes ? (senderNames.length ? ` from ${senderNames.join(", ")}` : ", but no sender address") : "";
     lines.push(`Email: ${email.join(", ")}${from}`);
   }
+  // On its own line: "delete from billing@" would read as deleting only that address's mail.
+  if (permissions.email_delete) lines.push("Can delete mail");
   const templates = TEMPLATE_PERMISSIONS.filter((item) => permissions[item.key]).map((item) => item.short);
   if (templates.length) lines.push(`Templates: ${templates.join(", ")}`);
   return lines.length ? lines : ["Nothing yet"];

@@ -17,13 +17,15 @@ import { all, first, run } from "./db";
 
 /*
  * Web Push to the owner's devices: new inbound mail, an agent draft waiting for approval, and an
- * outbound message that bounced or failed.
+ * outbound message that bounced or failed. The owner can mute a project: then none of its events
+ * push, on any device.
  *
  * A push reaches a device outside Cloudflare Access: it keeps arriving after the device's Access
  * session ends. So only the owner (through Access, on /api) can add a device, every device is listed
  * with a Remove action, a device can hide sender and subject, and a subscription the push service
  * reports gone (404/410) is deleted at once. Notifications carry extracted text only, never message
- * HTML, cut to a few dozen characters. There is no MCP tool: agents have no path to any of this.
+ * HTML, cut to a few dozen characters. There is no MCP tool: agents have no path to any of this
+ * (list_projects shows them only whether a project is muted).
  *
  * Sending is best-effort and never throws: `notify` is called from the email and queue handlers and
  * from draft creation, and a push failure must not fail, delay or retry any of them.
@@ -427,7 +429,7 @@ export interface NotifyResult {
 
 /**
  * Sends an event to every device that wants it, in parallel, at most MAX_SUBSCRIPTIONS, each with
- * a timeout. Never throws and never rejects: errors are counted and stored per device.
+ * a timeout. A muted project's events are sent to none. Never throws and never rejects: errors are counted and stored per device.
  */
 export async function notify(env: Env, event: PushEvent, deps: PushDeps = {}): Promise<NotifyResult> {
   const result: NotifyResult = { sent: 0, removed: 0, failed: 0 };
@@ -440,7 +442,12 @@ export async function notify(env: Env, event: PushEvent, deps: PushDeps = {}): P
       MAX_SUBSCRIPTIONS,
     );
     if (!rows.length) return result;
-    const project = await first<{ name: string }>(env.DB, "SELECT name FROM projects WHERE id = ?", event.projectId);
+    const project = await first<{ name: string; notifications_muted: number }>(
+      env.DB,
+      "SELECT name, notifications_muted FROM projects WHERE id = ?",
+      event.projectId,
+    );
+    if (project?.notifications_muted) return result;
     const topicKey = event.kind === "inbound" ? event.threadId : event.messageId;
     const options: PushOptions = { ttl: TTL[event.kind], urgency: "normal", topic: await topicFor(event.kind, topicKey) };
     const outcomes = await Promise.allSettled(

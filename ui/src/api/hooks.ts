@@ -304,6 +304,24 @@ export function useDiscardDraft() {
   return useMutation({ mutationFn: (id: string) => api.discardDraft(id), onSettled: invalidate });
 }
 
+/**
+ * Deletes for good. Everything about messages reloads except the deleted one, which may still be on
+ * screen until the caller leaves it and would only flash "does not exist"; it is marked stale instead.
+ */
+export function useDeleteMessage() {
+  const client = useQueryClient();
+  const invalidate = useInvalidateMessages();
+  return useMutation({
+    mutationFn: (id: string) => api.deleteMessage(id),
+    onSuccess: (_result, id) => {
+      const own = JSON.stringify(keys.message(id));
+      void client.invalidateQueries({ queryKey: keys.message(id), refetchType: "none" });
+      void client.invalidateQueries({ queryKey: keys.messages, predicate: (query) => JSON.stringify(query.queryKey) !== own });
+    },
+    onError: invalidate,
+  });
+}
+
 export function useRetryMessage() {
   const invalidate = useInvalidateMessages();
   return useMutation({ mutationFn: (id: string) => api.retryMessage(id), onSettled: invalidate });
